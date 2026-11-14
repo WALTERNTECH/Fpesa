@@ -91,6 +91,44 @@ DIGITAL_ENABLED=false     (leave false — see HANDOFF.md)
 
 Everything else in `.env.example` has a working default.
 
+### Do not carry these across
+
+Two variables exist for testing and must **not** come with the others:
+
+```
+TEST_RIG            leave unset
+TEST_RIG_ACCOUNTS   leave unset
+```
+
+`TEST_RIG` arms the outcome rig, which decides fixed-payout tickets instead of
+letting the closing digit decide them. It is correct to have used it on a
+pre-launch book, and it is not correct to relaunch with it on: the screen says a
+digit settles the ticket and the rig would be settling it instead. Copying the
+whole Render environment across in one go is exactly how it travels by accident.
+
+After deploying, check `/api/health` reports `testRig: { armed: false }`. It
+announces itself there deliberately so the state never has to be inferred.
+
+### A pre-launch cleanup worth doing first
+
+The book itself is sound — `users.is_test` keeps test accounts out of cash,
+owed and at-risk, and out of `fpesa_reserve_withdrawal`, so headroom reads a
+true KSh 5,842 against cash of 16,848. Nothing is broken.
+
+But `NICENURSE` is flagged as a test account and carries a **real balance of
+KSh 208,902 built from 32 forced outcomes**, against five successful deposits in
+the platform's whole history. It is fenced off rather than cleaned up. Before
+taking public deposits, delete its forced trades and reset the balance, so the
+figure cannot be mistaken later for money someone is owed. Check first:
+
+```sql
+select username, is_test, real_balance from public.users where username = 'NICENURSE';
+
+select count(*), sum(profit) from public.trades
+ where user_id = (select id from public.users where username = 'NICENURSE')
+   and outcome_forced;
+```
+
 ### Console
 
 Same database, its own origin. `APP_MODE=admin`, plus `UPSTREAM_URL` pointing at

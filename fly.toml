@@ -1,0 +1,48 @@
+# Fly.io, for the trader service. Railway and Koyeb need no file at all —
+# they read the Dockerfile — so this exists only so Fly is a real alternative
+# rather than a vague one.
+#
+# Deploy:  flyctl launch --no-deploy   (once, to create the app)
+#          flyctl secrets set SUPABASE_URL=... SUPABASE_SERVICE_ROLE_KEY=... JWT_SECRET=...
+#          flyctl deploy
+#
+# The console and the sandbox are separate apps from the same image, differing
+# only by APP_MODE. Copy this file, change app and APP_MODE.
+
+app = "fpesa"
+primary_region = "fra"          # Frankfurt, as Render was — closest to Kenya
+
+[build]
+  dockerfile = "Dockerfile"
+
+[env]
+  APP_MODE = "trader"
+  NODE_ENV = "production"
+  PORT = "10000"
+
+[http_service]
+  internal_port = 10000
+  force_https = true
+  # The engine must never stop: it ticks the market four times a second and
+  # holds a timer for every open position. A machine that suspends between
+  # requests would freeze prices and strand money mid-trade.
+  auto_stop_machines = false
+  auto_start_machines = true
+  min_machines_running = 1
+
+  [http_service.concurrency]
+    type = "connections"
+    # Generous because most connections are idle WebSockets watching the feed,
+    # not work in progress.
+    soft_limit = 200
+    hard_limit = 250
+
+[[http_service.checks]]
+  path = "/api/health"
+  interval = "30s"
+  timeout = "5s"
+  grace_period = "20s"
+
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "512mb"

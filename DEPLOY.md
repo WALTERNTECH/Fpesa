@@ -1,82 +1,128 @@
 # Where Fpesa runs
 
-Two halves, two hosts, for one reason: **the console is request-in, database-out,
-and the trading app is not.**
+Both halves run on Vercel, from this one repository.
 
-| | Host | Why |
+| | Project | Serves |
 |---|---|---|
-| Operations console | **Vercel** — `fpesa-admin` | Mounts no trading surface, no WebSocket, no timers. A function is enough. |
-| Trading app | needs a host that runs a **process** | Price engine at 4 ticks a second, a WebSocket hub, a settlement timer per open position. |
-| Sandbox | same | Runs its own market in memory. |
+| Trading app | `fpesa-trader` | https://fpesa-trader.vercel.app |
+| Operations console | `fpesa-admin` | https://fpesa-admin.vercel.app |
 
-Render ran all three until 29 October 2026, when the workspace was suspended
-for billing. Its API will not resume a billing suspension — only paying the
-invoice in the Render dashboard does that. `deploy/render.yaml` still describes
-all three services if you go back; move it to the repo root to use it.
+`APP_MODE` decides which client is built and copied into `public/`, because
+Vercel reads one `vercel.json` and the thing that differs between the two
+deployments cannot live in that file. Only one bundle ever reaches the served
+output, so the half that can read a live seed is never sitting in the same
+deployment as the half that takes deposits.
 
-## The console on Vercel
+Render ran all three services until 29 October 2026, when the workspace was
+suspended for billing. `deploy/render.yaml` still describes them; move it back
+to the repo root to use it. Leave it where it is otherwise — the Vercel CLI
+reads a root `render.yaml`, decides its services are containers to deploy, and
+then refuses the build config.
 
-Live at **https://fpesa-admin.vercel.app**, and
-**https://fpesa-admin.vercel.app/?tab=payments** opens straight on the M-Pesa
-screen. It redeploys on every push to `main`.
+## How a market runs without a process
 
-`api/[...path].mjs` imports `server/dist/app.js` — never `index.js`. That split
-is the whole reason the console can run here at all: `index.js` owns the price
-engine, the WebSocket hub and the settlement timers, and importing it to get a
-request handler would start all of that, once per cold start, on a machine that
-is about to be frozen. `app.js` has nothing to start.
+This is the part worth understanding before changing anything.
 
-### Environment
+There is no price engine running. There is no tick timer, no WebSocket, and no
+settlement timer. A price is **derived** rather than accumulated:
 
-Set in the project already:
+    price[i] = price[i-1] * exp(drift*dt + sigma*sqrt(dt)*N(seed, "epoch:i"))
 
-| Variable | Value |
-|---|---|
-| `APP_MODE` | `admin` |
-| `SUPABASE_URL` | `https://mrsxvdxaoogamhkdqejp.supabase.co` |
+Tick *i* is a pure function of the epoch record, so the price at any instant
+exists whether or not anything was running at that instant. The seed lives in
+`fairness_epochs.live_seed` and is copied into `seed` — published — when the
+epoch closes.
 
-You must add these two yourself — they are secrets and they go straight from
-their own dashboard into Vercel, never through anything else:
+**`live_seed` and `next_seed` are production secrets.** Whoever holds a live
+seed can compute the rest of that epoch. Nothing may select them into a
+response; `publicView()` in `services/epoch-store.ts` is the only shape that
+should ever leave the server.
+
+What follows from the same change:
+
+- A position settles at the price its expiry actually fell on, not wherever
+  price had got to when a timer fired.
+- A barrier touch is found by replaying the stretch the position was open for,
+  so a stop-out that happened while nothing was running is still a stop-out.
+- Epochs rotate lazily. The first request after one is due closes it, publishes
+  its seed, and opens the next **using the seed whose hash was already
+  published** — which is what keeps the commitment meaningful.
+- Trades are 60 seconds or shorter and epochs are five minutes, so a position
+  always expires in its own epoch or the next one, and the next one's seed was
+  promised before the position was taken.
+
+The client polls `/api/market/stream` instead of holding a socket. Because the
+feed is derivable the server can answer "what happened between these two
+instants" exactly, so a poll returns every tick since the last one with its
+real timestamp. Nothing is interpolated and no tick is skipped.
+
+## Environment
+
+Already set on both projects:
+
+| Variable | `fpesa-trader` | `fpesa-admin` |
+|---|---|---|
+| `APP_MODE` | `trader` | `admin` |
+| `SUPABASE_URL` | set | set |
+| `PRICE_MODE` | `synthetic` | — |
+| `PUBLIC_URL` | the trader URL | — |
+| `UPSTREAM_URL` | — | the trader URL |
+| `CRON_SECRET` | set | — |
+
+You must add these two to **both** projects yourself. They are secrets and go
+straight from their own dashboard into Vercel:
 
 | Variable | Where it comes from |
 |---|---|
 | `SUPABASE_SERVICE_ROLE_KEY` | Supabase → Project Settings → API. Full write access to every balance. |
-| `JWT_SECRET` | The same value the trading app uses. At least 32 characters. |
+| `JWT_SECRET` | The same value on both. At least 32 characters. |
 
-```
-vercel env add SUPABASE_SERVICE_ROLE_KEY production
-vercel env add JWT_SECRET production
-vercel deploy --prod
-```
-
-Until both are set, `/api/health` returns 500 and the login screen cannot sign
-anyone in. The page itself still loads, because it is static.
-
-`UPSTREAM_URL` is optional and points at the trading app once it has a home.
-Without it the console works and the book simply reports that the trading app
-is unreachable.
+Until both are set, `/api/health` returns 500 and nobody can sign in. The pages
+still load, because they are static.
 
 **`JWT_SECRET` must not change once an M-Pesa shortcode has been saved.** The
-key that encrypts the stored credentials is derived from it, so changing it
-turns every saved secret into something the platform cannot read, and deposits
-go back to being refused until you re-enter them in the console. Set
-`CREDENTIALS_KEY` to a separate value if you want to be able to rotate
-`JWT_SECRET` freely — but then *every* service that touches payments needs that
-same `CREDENTIALS_KEY`, or one of them seals what the other cannot open.
+key encrypting the stored credentials derives from it, so a new one turns every
+saved secret unreadable and deposits go quietly back to refused. Set
+`CREDENTIALS_KEY` separately if you want to rotate `JWT_SECRET` freely — but
+then every service touching payments needs that same `CREDENTIALS_KEY`.
 
-### Why the trading app is not here
+## The sweep
 
-`client/src/lib/ws.ts` opens a WebSocket to `/ws` and has no polling fallback,
-and `hub.attach(server)` needs an `http.Server` that a serverless function does
-not have. Beyond the transport, the engine is built on things that only exist
-in a process that keeps running: a tick every 250 ms, a `setTimeout` per open
-position, and an epoch whose seed is published when it closes.
+Almost nothing needs a schedule once prices are derived: a market with no
+visitors needs no ticks generated for it. Three things do, and
+`/api/cron/sweep` does them:
 
-It can be made to work without one — the prices are derived from a seed and a
-tick index, so any tick is computable on demand rather than pushed — but that
-is a rewrite of the engine, not a deployment setting: lazy epoch rotation,
-settlement computed when asked for instead of on a timer, and polling in place
-of the stream. Worth doing deliberately, if at all.
+- A position whose owner closed the tab still has to settle. Its outcome was
+  already decided by the price path; this is only what tells them.
+- Epochs keep rotating on time, so the chain stays contiguous.
+- Money that arrived or left without a callback gets noticed.
+
+Vercel's Hobby plan allows **one cron run per day**, which is the entry in
+`vercel.json`. The five-minute cadence comes from `.github/workflows/sweep.yml`
+instead. It is inert until the repository has two secrets:
+
+```
+gh secret set SWEEP_URL --repo WALTERNTECH/Fpesa
+  https://fpesa-trader.vercel.app/api/cron/sweep
+
+gh secret set CRON_SECRET --repo WALTERNTECH/Fpesa
+  the same value as CRON_SECRET on fpesa-trader
+```
+
+Five minutes is enough. A trader with the app open settles in under a second,
+because their own poll triggers it. This is only for the ones who are not
+there, and the outcome was decided by the price path either way.
+
+Upgrading Vercel to Pro would let `vercel.json` carry the minute schedule on
+its own and the workflow could go.
+
+## What is still a persistent-host feature
+
+`PRICE_MODE=live`, which tracks an external XAU/USD feed, needs something
+polling upstream between requests. The feed reports `source: "unsupported"`
+and refuses to open positions rather than quietly serving a synthetic index to
+someone who configured a real one. The five synthetic indices are the product;
+this only matters if you go back to gold.
 
 # Putting Fpesa on fpesa.markets
 

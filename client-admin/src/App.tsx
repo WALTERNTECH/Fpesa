@@ -163,8 +163,8 @@ function Stat({ k, v, tone }: { k: string; v: string; tone?: 'up' | 'down' }): J
   );
 }
 
-type Tab = 'book' | 'conditions' | 'accounts' | 'payments';
-const TABS: Tab[] = ['book', 'conditions', 'accounts', 'payments'];
+type Tab = 'book' | 'conditions' | 'accounts' | 'payments' | 'account';
+const TABS: Tab[] = ['book', 'conditions', 'accounts', 'payments', 'account'];
 
 /**
  * The open tab, kept in the URL.
@@ -183,6 +183,128 @@ function tabFromUrl(): Tab {
   } catch {
     return 'book';
   }
+}
+
+/**
+ * Change the username and password this console signs in with.
+ *
+ * The console has no e-mail reset, because it has no e-mail — so without this
+ * screen a forgotten password means editing the database by hand, and the
+ * person who does that then chooses the operator's password for them. One
+ * save, both fields, and from then on it is theirs.
+ */
+function CredentialsPanel(): JSX.Element {
+  const [current, setCurrent] = useState('');
+  const [username, setUsername] = useState('');
+  const [next, setNext] = useState('');
+  const [confirm, setConfirm] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [note, setNote] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const save = useCallback(async (): Promise<void> => {
+    setBusy(true);
+    setNote(null);
+    setError(null);
+    try {
+      const body: Record<string, string> = { currentPassword: current };
+      if (username.trim()) body.username = username.trim();
+      if (next) {
+        body.newPassword = next;
+        body.confirmPassword = confirm;
+      }
+      const out = await call<{ changed: string[]; username?: string }>('/auth/credentials', body);
+      const what = out.changed.length ? out.changed.join(' and ') : 'nothing';
+      setNote(
+        out.changed.length
+          ? 'Saved. Your ' + what + ' changed — use ' +
+            (out.username ?? 'the same username') + ' next time you sign in.'
+          : 'Nothing needed changing.',
+      );
+      setCurrent('');
+      setUsername('');
+      setNext('');
+      setConfirm('');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not save.');
+    } finally {
+      setBusy(false);
+    }
+  }, [current, username, next, confirm]);
+
+  const wantsPassword = next.length > 0 || confirm.length > 0;
+  const ready =
+    current.length > 0 &&
+    (username.trim().length > 0 || wantsPassword) &&
+    (!wantsPassword || (next.length >= 6 && next === confirm));
+
+  return (
+    <section className="panel">
+      <h2>Your sign-in</h2>
+      <p className="muted">
+        Change the username or the password for this console. Leave a field blank to keep it.
+      </p>
+
+      <div className="form">
+        <label htmlFor="cur">Current password</label>
+        <input
+          id="cur"
+          type="password"
+          autoComplete="current-password"
+          value={current}
+          onChange={(e) => setCurrent(e.target.value)}
+        />
+
+        <label htmlFor="un">New username</label>
+        <input
+          id="un"
+          type="text"
+          autoComplete="username"
+          placeholder="leave blank to keep it"
+          value={username}
+          onChange={(e) => setUsername(e.target.value)}
+        />
+
+        <label htmlFor="np">New password</label>
+        <input
+          id="np"
+          type="password"
+          autoComplete="new-password"
+          placeholder="leave blank to keep it"
+          value={next}
+          onChange={(e) => setNext(e.target.value)}
+        />
+
+        <label htmlFor="cp">Repeat new password</label>
+        <input
+          id="cp"
+          type="password"
+          autoComplete="new-password"
+          value={confirm}
+          onChange={(e) => setConfirm(e.target.value)}
+        />
+      </div>
+
+      {wantsPassword && next.length > 0 && next.length < 6 && (
+        <p className="muted">At least six characters.</p>
+      )}
+      {wantsPassword && confirm.length > 0 && next !== confirm && (
+        <p className="err">The two passwords do not match.</p>
+      )}
+
+      <button disabled={!ready || busy} onClick={() => void save()}>
+        {busy ? 'Saving…' : 'Save sign-in'}
+      </button>
+
+      {note && <p className="ok">{note}</p>}
+      {error && <p className="err">{error}</p>}
+
+      <p className="muted">
+        There is no e-mail reset for this account. If you lose the password again it has to be
+        reset in the database by hand, so keep it somewhere you will still have.
+      </p>
+    </section>
+  );
 }
 
 function Dashboard({ onOut }: { onOut: () => void }): JSX.Element {
@@ -255,11 +377,13 @@ function Dashboard({ onOut }: { onOut: () => void }): JSX.Element {
           </button>
           <button aria-pressed={tab === 'accounts'} onClick={() => setTab('accounts')}>Accounts</button>
           <button aria-pressed={tab === 'payments'} onClick={() => setTab('payments')}>Payments</button>
+          <button aria-pressed={tab === 'account'} onClick={() => setTab('account')}>Your sign-in</button>
         </nav>
 
         {tab === 'accounts' && <Accounts />}
         {tab === 'conditions' && <ConditionsBoard />}
         {tab === 'payments' && <PaymentsPanel />}
+        {tab === 'account' && <CredentialsPanel />}
 
         {tab === 'book' && error && <div className="err">{error}</div>}
         {tab === 'book' && !d && !error && <div className="muted">Loading…</div>}

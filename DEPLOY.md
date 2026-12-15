@@ -97,24 +97,36 @@ visitors needs no ticks generated for it. Three things do, and
 - Epochs keep rotating on time, so the chain stays contiguous.
 - Money that arrived or left without a callback gets noticed.
 
-Vercel's Hobby plan allows **one cron run per day**, which is the entry in
-`vercel.json`. The five-minute cadence comes from `.github/workflows/sweep.yml`
-instead. It is inert until the repository has two secrets:
+**It is scheduled from Postgres, not from Vercel.** Vercel's Hobby plan allows
+one cron run per day, which is nowhere near enough; pg_cron is already in this
+database, runs every minute, and costs nothing extra. The daily entry in
+`vercel.json` stays as a second pair of eyes.
 
+```sql
+-- what is scheduled
+select jobname, schedule, active from cron.job where jobname = 'fpesa-sweep';
+-- where it points and when it last ran
+select sweep_url, last_run_at from public.scheduler;
 ```
-gh secret set SWEEP_URL --repo WALTERNTECH/Fpesa
-  https://fpesa-trader.vercel.app/api/cron/sweep
 
-gh secret set CRON_SECRET --repo WALTERNTECH/Fpesa
-  the same value as CRON_SECRET on fpesa-trader
+The shared secret lives in `public.scheduler.secret`, generated there by
+`gen_random_uuid()`, and the server reads it back through
+`fpesa_scheduler_secret()`. It is never typed anywhere, never pasted into a
+dashboard, and never travels through anything but the two ends that need it.
+Its only power is to trigger a settle-and-reconcile pass — it grants no access
+to any data. `CRON_SECRET` in the environment is still accepted, for Vercel's
+own daily call.
+
+If the trader ever moves to another address, change one row:
+
+```sql
+update public.scheduler set sweep_url = 'https://NEW-HOST/api/cron/sweep', updated_at = now() where id;
 ```
 
-Five minutes is enough. A trader with the app open settles in under a second,
-because their own poll triggers it. This is only for the ones who are not
-there, and the outcome was decided by the price path either way.
-
-Upgrading Vercel to Pro would let `vercel.json` carry the minute schedule on
-its own and the workflow could go.
+Five minutes of lag would be fine, let alone one. A trader with the app open
+settles in under a second, because their own poll triggers it. The schedule is
+only for the ones who are not there, and the outcome was decided by the price
+path either way.
 
 ## What is still a persistent-host feature
 

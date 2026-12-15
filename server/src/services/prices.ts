@@ -336,8 +336,12 @@ class DerivedFeed {
     for (const epoch of epochs) {
       const path = fullPath(epoch);
       const ticks = Math.min(path.length, ticksElapsed(epoch, Date.now()));
-      for (let n = 1; n <= ticks; n++) {
-        const price = path[n - 1]!;
+      // From 0, not 1. Tick 0 is the epoch's opening price — a real published
+      // number, and the only one that exists in the first quarter-second of a
+      // new epoch. Starting at 1 left the chart blank for anyone who arrived
+      // just after a rotation, which is exactly when a market looks broken.
+      for (let n = 0; n <= ticks; n++) {
+        const price = n === 0 ? epoch.startPrice : path[n - 1]!;
         const sec = Math.floor((epoch.startedAt + n * epoch.tickMs) / 1000);
         const time = Math.floor(sec / step) * step;
         const bar = buckets.get(time);
@@ -350,7 +354,15 @@ class DerivedFeed {
         }
       }
     }
-    return [...buckets.values()].sort((a, z) => a.time - z.time).slice(-MAX_BARS);
+    const derived = [...buckets.values()].sort((a, z) => a.time - z.time);
+    if (derived.length >= MAX_BARS || !epochs.length) return derived.slice(-MAX_BARS);
+
+    // Not enough replayable history to fill the chart. Back the thin end with
+    // the chain's own opening prices rather than showing a stub.
+    const earliest = epochs[0]!.startedAt;
+    const older = (await this.backfill(symbol, step, earliest))
+      .filter((bar) => !buckets.has(bar.time));
+    return [...older, ...derived].slice(-MAX_BARS);
   }
 
   /** 5m bars straight from the chain: one epoch, one bar. */
@@ -376,6 +388,44 @@ class DerivedFeed {
         open,
         high: Math.max(open, close),
         low: Math.min(open, close),
+        close,
+      });
+    }
+    return out;
+  }
+
+  /**
+   * Bars for a market that has only just started generating them.
+   *
+   * A chain that has run for years but has only one derivable epoch — which
+   * is every market the first time this deploys — can fill a 1s chart but not
+   * a 1m one. Rather than draw almost nothing, the thin end is backed with the
+   * opening price of each earlier epoch, read straight from the chain. They
+   * are sparser than the requested timeframe and they are real: every one is a
+   * price this market actually opened an epoch at.
+   */
+  private async backfill(symbol: string, step: number, before: number): Promise<Candle[]> {
+    const { data, error } = await db
+      .from('fairness_epochs')
+      .select('start_price,started_at')
+      .eq('symbol', symbol)
+      .lt('started_at', new Date(before).toISOString())
+      .order('epoch', { ascending: false })
+      .limit(MAX_BARS);
+    if (error || !data) return [];
+    const rows = (data as Array<{ start_price: number | string; started_at: string }>)
+      .map((r) => ({ price: Number(r.start_price), ts: new Date(r.started_at).getTime() }))
+      .reverse();
+
+    const out: Candle[] = [];
+    for (let i = 0; i < rows.length; i++) {
+      const row = rows[i]!;
+      const close = rows[i + 1]?.price ?? row.price;
+      out.push({
+        time: Math.floor(row.ts / 1000 / step) * step,
+        open: row.price,
+        high: Math.max(row.price, close),
+        low: Math.min(row.price, close),
         close,
       });
     }

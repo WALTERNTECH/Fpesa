@@ -197,6 +197,102 @@ authRouter.post('/login', attemptLimiter, async (req, res) => {
   res.json({ user });
 });
 
+/**
+ * Change your own sign-in details.
+ *
+ * There was no way to do this at all, which mattered most for the one account
+ * that cannot be recovered any other way: an operator who has forgotten the
+ * console password has no e-mail reset to fall back on, because the console
+ * signs in with a username. Resetting it in the database only helps if the
+ * owner can then set their own — otherwise they are stuck with whatever
+ * somebody else chose for them.
+ *
+ * The current password is required even though the session already proves who
+ * this is. A session can be a laptop left open; a password is the person.
+ */
+const credentialsSchema = z
+  .object({
+    currentPassword: z.string().min(1, 'Enter your current password.'),
+    username: usernameRule.optional(),
+    newPassword: passwordRule.optional(),
+    confirmPassword: z.string().optional(),
+  })
+  .refine((v) => v.username !== undefined || v.newPassword !== undefined, {
+    message: 'Nothing to change.',
+    path: ['newPassword'],
+  })
+  .refine((v) => v.newPassword === undefined || v.newPassword === v.confirmPassword, {
+    message: 'Passwords do not match.',
+    path: ['confirmPassword'],
+  });
+
+authRouter.post('/credentials', attemptLimiter, requireAuth, async (req, res) => {
+  const parsed = credentialsSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'INVALID', message: parsed.error.issues[0]?.message ?? 'Check the form.' });
+    return;
+  }
+  const user = req.user!;
+
+  const { data, error } = await db
+    .from('users')
+    .select('password_hash, username')
+    .eq('id', user.id)
+    .maybeSingle();
+  if (error || !data) {
+    res.status(500).json({ error: 'LOOKUP_FAILED', message: 'Could not read the account.' });
+    return;
+  }
+  const row = data as { password_hash: string; username: string };
+
+  const ok = await verifyPassword(parsed.data.currentPassword, row.password_hash);
+  if (!ok) {
+    res.status(401).json({ error: 'WRONG_PASSWORD', message: 'That is not your current password.' });
+    return;
+  }
+
+  const patch: Record<string, unknown> = {};
+  if (parsed.data.username && parsed.data.username !== row.username) {
+    patch.username = parsed.data.username;
+  }
+  if (parsed.data.newPassword) {
+    // Refusing to "change" a password to itself, so the reply cannot say
+    // "saved" when nothing about signing in has actually changed.
+    if (await verifyPassword(parsed.data.newPassword, row.password_hash)) {
+      res.status(400).json({
+        error: 'UNCHANGED',
+        message: 'That is already your password. Choose a different one.',
+      });
+      return;
+    }
+    patch.password_hash = await hashPassword(parsed.data.newPassword);
+  }
+
+  if (!Object.keys(patch).length) {
+    res.json({ ok: true, changed: [] as string[], message: 'Nothing needed changing.' });
+    return;
+  }
+
+  const { error: writeError } = await db.from('users').update(patch).eq('id', user.id);
+  if (writeError) {
+    // The username column is unique, and a clash is the one failure worth
+    // naming precisely — everything else is the database being unreachable.
+    const taken = /duplicate key|unique/i.test(writeError.message);
+    res.status(taken ? 409 : 500).json({
+      error: taken ? 'USERNAME_TAKEN' : 'SAVE_FAILED',
+      message: taken ? 'That username is already taken.' : 'Could not save the change.',
+    });
+    return;
+  }
+
+  const changed = Object.keys(patch).map((k) => (k === 'password_hash' ? 'password' : k));
+
+  // No new cookie needed: the session token carries only the user id, so a
+  // renamed account keeps the session it already had.
+
+  res.json({ ok: true, changed, username: (patch.username as string) ?? row.username });
+});
+
 authRouter.post('/logout', (_req, res) => {
   res.clearCookie(SESSION_COOKIE, { path: '/' });
   res.json({ ok: true });

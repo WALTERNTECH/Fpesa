@@ -3,6 +3,8 @@ import { env } from '../env.js';
 import { priceFeed } from '../services/prices.js';
 import { tradingEngine } from '../services/trading.js';
 import { reconcileOnce } from '../services/wallet.js';
+import { db } from '../lib/db.js';
+import { timingSafeEqual } from 'node:crypto';
 
 export const cronRouter = Router();
 
@@ -24,28 +26,70 @@ export const cronRouter = Router();
  */
 
 /**
- * Vercel signs scheduled requests with CRON_SECRET. Without one set, this
- * refuses rather than running: an open endpoint that settles trades and sweeps
- * payments is not something to leave reachable by anyone who guesses the path.
+ * Who is allowed to trigger a sweep.
+ *
+ * Two callers are accepted. Vercel's own daily cron signs with CRON_SECRET
+ * from the environment. The every-minute schedule comes from pg_cron, which
+ * signs with a secret generated inside the database and read back from it —
+ * so that one is never typed anywhere, never pasted into a dashboard, and
+ * never passes through anything between the two ends.
+ *
+ * With neither configured this refuses rather than running. An open endpoint
+ * that settles trades and sweeps payments is not something to leave reachable
+ * by anyone who guesses the path.
  */
-function onlyScheduler(req: Request, res: Response, next: NextFunction): void {
-  const expected = env.cronSecret;
-  if (!expected) {
+let dbSecret: { value: string | null; at: number } = { value: null, at: 0 };
+const SECRET_TTL_MS = 60_000;
+
+async function schedulerSecret(): Promise<string | null> {
+  if (dbSecret.value && Date.now() - dbSecret.at < SECRET_TTL_MS) return dbSecret.value;
+  const { data, error } = await db.rpc('fpesa_scheduler_secret');
+  if (error) {
+    console.error('[cron] could not read the scheduler secret:', error.message);
+    return dbSecret.value;
+  }
+  dbSecret = { value: (data as string | null) ?? null, at: Date.now() };
+  return dbSecret.value;
+}
+
+/** Constant-time compare that does not leak length through early return. */
+function matches(offered: string, expected: string): boolean {
+  const a = Buffer.from(offered);
+  const b = Buffer.from(expected);
+  if (a.length !== b.length) return false;
+  return timingSafeEqual(a, b);
+}
+
+async function onlyScheduler(req: Request, res: Response, next: NextFunction): Promise<void> {
+  const header = req.get('authorization') ?? '';
+  if (!header.startsWith('Bearer ')) {
+    res.status(401).json({ error: 'UNAUTHORISED', message: 'Not the scheduler.' });
+    return;
+  }
+  const offered = header.slice('Bearer '.length);
+
+  const accepted: string[] = [];
+  if (env.cronSecret) accepted.push(env.cronSecret);
+  const fromDb = await schedulerSecret();
+  if (fromDb) accepted.push(fromDb);
+
+  if (!accepted.length) {
     res.status(503).json({
       error: 'NOT_CONFIGURED',
-      message: 'CRON_SECRET is not set, so scheduled work is refused.',
+      message: 'No scheduler secret is configured, so scheduled work is refused.',
     });
     return;
   }
-  const offered = req.get('authorization');
-  if (offered !== 'Bearer ' + expected) {
+  if (!accepted.some((secret) => matches(offered, secret))) {
     res.status(401).json({ error: 'UNAUTHORISED', message: 'Not the scheduler.' });
     return;
   }
   next();
 }
 
-cronRouter.get('/sweep', onlyScheduler, async (_req, res) => {
+cronRouter.get('/sweep', (req, res, next) => {
+  void onlyScheduler(req, res, next);
+}, async (_req, res) => {
   const started = Date.now();
 
   // The console has no market and no positions. It shares this schedule only

@@ -195,7 +195,8 @@ would make.
 
 Give it `JWT_SECRET`, `SANDBOX_PASSPHRASE` (12 characters or more) and nothing
 else. In particular it must **not** have `SUPABASE_URL`,
-`SUPABASE_SERVICE_ROLE_KEY`, `PALPLUSS_API_KEY`, `INTASEND_SECRET_KEY` or a
+`SUPABASE_SERVICE_ROLE_KEY`, `MPESA_CONSUMER_SECRET`, `MPESA_PASSKEY`,
+`MPESA_SECURITY_CREDENTIAL`, `MPESA_INITIATOR_PASSWORD`, `INTASEND_SECRET_KEY` or a
 webhook token — it refuses to start if any of them are present, and names the
 offending variable when it does. It keeps its book in memory and has no payment
 provider, so it needs none of them.

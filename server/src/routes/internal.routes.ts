@@ -4,6 +4,8 @@ import { env } from '../env.js';
 import { hub } from '../realtime/hub.js';
 import { solvency } from '../services/solvency.js';
 import { settings } from '../services/settings.js';
+import { paymentConfig } from '../services/payment-config.js';
+import { resetToken } from '../services/daraja.js';
 
 export const internalRouter = Router();
 
@@ -59,6 +61,18 @@ internalRouter.post('/notify', (req, res) => {
     return;
   }
 
+  // The M-Pesa configuration changed in the console. Re-read it and drop the
+  // cached access token, so the very next deposit uses the new shortcode rather
+  // than the old one for another twenty seconds. This is what "it picks it up
+  // automatically" actually consists of; the timer is only the fallback for
+  // when the two services cannot reach each other.
+  if (claim.kind === 'payments') {
+    resetToken();
+    void paymentConfig.refresh();
+    res.json({ ok: true });
+    return;
+  }
+
   if (!claim.sub) {
     res.status(400).json({ error: 'NO_SUBJECT' });
     return;
@@ -71,6 +85,39 @@ internalRouter.post('/notify', (req, res) => {
   });
   res.json({ ok: true });
 });
+
+/**
+ * Tells the trading service the shortcode has changed and to re-read it.
+ *
+ * The console holds no payment sockets and takes no payments; the trading
+ * service is the one that will use these credentials. Without this, a shortcode
+ * saved in the console would sit unused for up to the refresh interval — which
+ * is the exact window in which an operator who has just fixed a wrong paybill
+ * is watching a deposit fail and concluding the fix did not work.
+ */
+export async function notifyPaymentsChanged(): Promise<void> {
+  if (env.appMode !== 'admin') {
+    resetToken();
+    await paymentConfig.refresh();
+    return;
+  }
+  // The console keeps its own copy too, so its status view is right immediately.
+  await paymentConfig.refresh();
+  try {
+    const token = jwt.sign({ kind: 'payments' }, env.jwtSecret, { expiresIn: '30s' });
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 5000);
+    await fetch(env.upstreamUrl + '/api/internal/notify', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ token }),
+      signal: ctrl.signal,
+    });
+    clearTimeout(timer);
+  } catch {
+    // The trading service re-reads on its own timer within twenty seconds.
+  }
+}
 
 /** Tells the trading service the house edge has changed and to re-read it. */
 export async function notifyEdgeChanged(): Promise<void> {

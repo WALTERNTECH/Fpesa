@@ -8,6 +8,7 @@ import { solvency } from '../services/solvency.js';
 import { priceFeed, SYMBOL } from '../services/prices.js';
 import { ALLOWED_DURATIONS, multiplierFor } from '../services/trading.js';
 import { winRateAt as sharedWinRateAt } from '../lib/stats.js';
+import { paymentsRouter } from './payments.routes.js';
 
 export const adminRouter = Router();
 
@@ -997,3 +998,11 @@ function normalCdf(z: number): number {
       t * (-1.821255978 + t * 1.330274429))));
   return z > 0 ? 1 - p : p;
 }
+
+/**
+ * The M-Pesa connection, in its own file because it is the one part of the
+ * console that holds credentials and the rules about what may be sent back out
+ * are worth keeping in one place. Mounted behind the same admin gate as
+ * everything above.
+ */
+adminRouter.use('/payments', paymentsRouter);

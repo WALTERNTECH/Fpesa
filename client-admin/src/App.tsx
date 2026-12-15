@@ -164,7 +164,7 @@ function Stat({ k, v, tone }: { k: string; v: string; tone?: 'up' | 'down' }): J
 }
 
 function Dashboard({ onOut }: { onOut: () => void }): JSX.Element {
-  const [tab, setTab] = useState<'book' | 'conditions' | 'accounts'>('book');
+  const [tab, setTab] = useState<'book' | 'conditions' | 'accounts' | 'payments'>('book');
   const [d, setD] = useState<Overview | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [at, setAt] = useState<Date | null>(null);
@@ -219,10 +219,12 @@ function Dashboard({ onOut }: { onOut: () => void }): JSX.Element {
             Conditions
           </button>
           <button aria-pressed={tab === 'accounts'} onClick={() => setTab('accounts')}>Accounts</button>
+          <button aria-pressed={tab === 'payments'} onClick={() => setTab('payments')}>Payments</button>
         </nav>
 
         {tab === 'accounts' && <Accounts />}
         {tab === 'conditions' && <ConditionsBoard />}
+        {tab === 'payments' && <PaymentsPanel />}
 
         {tab === 'book' && error && <div className="err">{error}</div>}
         {tab === 'book' && !d && !error && <div className="muted">Loading…</div>}
@@ -1498,4 +1500,669 @@ export function App(): JSX.Element {
   if (state === 'checking') return <div className="gate"><div className="muted">…</div></div>;
   if (state === 'out') return <Login onIn={() => void check()} />;
   return <Dashboard onOut={() => setState('out')} />;
+}
+
+/* --------------------------------------------------------------- payments */
+type PaymentsView = {
+  provider: 'daraja' | 'intasend';
+  environment: 'sandbox' | 'production';
+  shortcode: string;
+  shortcodeType: 'paybill' | 'till';
+  initiatorName: string;
+  enabled: boolean;
+  saved: {
+    consumerKey: boolean; consumerSecret: boolean; passkey: boolean;
+    securityCredential: boolean; initiatorPassword: boolean; certificate: boolean;
+  };
+  deposits: boolean;
+  withdrawals: boolean;
+  missing: string[];
+  unreadable: boolean;
+  callbackUrl: string;
+  callbackReady: boolean;
+  lastCheck: { at: string; ok: boolean | null; detail: string | null } | null;
+  updatedAt: string | null;
+  mock: boolean;
+  awaitingResult: Array<{
+    reference: string; user: string; amount: number; phone: string;
+    createdAt: string; minutes: number; indeterminate: boolean;
+  }>;
+  history: Array<{
+    id: string; fields: string[]; provider: string; environment: string;
+    shortcode: string | null; enabled: boolean; reason: string;
+    admin: string; createdAt: string;
+  }>;
+};
+
+type CheckResult = {
+  ok: boolean;
+  steps: Array<{ name: string; ok: boolean; detail: string }>;
+  summary: string;
+};
+
+/** A secret field: never shows a value back, only whether one is held. */
+function Secret({ label, saved, value, onChange, hint }: {
+  label: string;
+  saved: boolean;
+  value: string;
+  onChange: (v: string) => void;
+  hint?: string;
+}): JSX.Element {
+  return (
+    <label>
+      {label} {saved ? <span className="pill">saved</span> : <span className="pill warn-pill">not set</span>}
+      <input
+        type="password"
+        autoComplete="new-password"
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        placeholder={saved ? 'leave blank to keep' : hint ?? ''}
+      />
+    </label>
+  );
+}
+
+/**
+ * The M-Pesa connection.
+ *
+ * Everything here used to be an environment variable on the host, which meant a
+ * paybill could only be connected or corrected by whoever could reach the
+ * hosting dashboard. The point of this panel is that the person running the
+ * desk can do it: type the shortcode, save, and the trading service picks it up
+ * within seconds with nothing restarted.
+ *
+ * Two deliberate frictions remain. Saving credentials does not switch payments
+ * on — that is a separate, explicit act, because a half-entered paybill that
+ * silently went live would fail every deposit at Safaricom where the error text
+ * tells the trader nothing. And every change wants a reason, which is stored,
+ * because this is the setting that decides where customers' money goes.
+ */
+function PaymentsPanel(): JSX.Element {
+  const [d, setD] = useState<PaymentsView | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [check, setCheck] = useState<CheckResult | null>(null);
+
+  const [environment, setEnvironment] = useState<'sandbox' | 'production'>('sandbox');
+  const [shortcodeType, setShortcodeType] = useState<'paybill' | 'till'>('paybill');
+  const [shortcode, setShortcode] = useState('');
+  const [initiatorName, setInitiatorName] = useState('');
+  const [consumerKey, setConsumerKey] = useState('');
+  const [consumerSecret, setConsumerSecret] = useState('');
+  const [passkey, setPasskey] = useState('');
+  const [securityCredential, setSecurityCredential] = useState('');
+  const [initiatorPassword, setInitiatorPassword] = useState('');
+  const [certificate, setCertificate] = useState('');
+  const [reason, setReason] = useState('');
+  const [showPayout, setShowPayout] = useState(false);
+
+  const [testPhone, setTestPhone] = useState('');
+  const [testAmount, setTestAmount] = useState('1');
+  const [confirmPrompt, setConfirmPrompt] = useState(false);
+
+  const load = useCallback(async () => {
+    try {
+      const next = await call<PaymentsView>('/admin/payments');
+      setD(next);
+      setEnvironment(next.environment);
+      setShortcodeType(next.shortcodeType);
+      setShortcode(next.shortcode);
+      setInitiatorName(next.initiatorName);
+      setError(null);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not load the payment settings.');
+    }
+  }, []);
+
+  useEffect(() => { void load(); }, [load]);
+
+  const clearSecrets = (): void => {
+    setConsumerKey(''); setConsumerSecret(''); setPasskey('');
+    setSecurityCredential(''); setInitiatorPassword(''); setCertificate('');
+  };
+
+  const save = async (enable?: boolean): Promise<void> => {
+    if (reason.trim().length < 3) {
+      setError('Give a reason for the change — it is stored against it.');
+      return;
+    }
+    setBusy('save'); setError(null); setNotice(null); setCheck(null);
+    try {
+      const res = await call<{ deposits: boolean; withdrawals: boolean; missing: string[] }>(
+        '/admin/payments',
+        {
+          reason: reason.trim(),
+          environment,
+          shortcodeType,
+          shortcode: shortcode.trim(),
+          initiatorName: initiatorName.trim(),
+          consumerKey: consumerKey.trim(),
+          consumerSecret: consumerSecret.trim(),
+          passkey: passkey.trim(),
+          securityCredential: securityCredential.trim(),
+          initiatorPassword: initiatorPassword.trim(),
+          certificate: certificate.trim(),
+          ...(enable === undefined ? {} : { enabled: enable }),
+        }
+      );
+      setNotice(
+        res.deposits
+          ? 'Saved. Deposits are live' + (res.withdrawals ? ' and withdrawals are configured.' : ', withdrawals are not yet configured.')
+          : 'Saved. Nothing is live yet — still missing: ' + (res.missing.join(', ') || 'switch it on.')
+      );
+      setReason('');
+      clearSecrets();
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not save.');
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const runCheck = async (): Promise<void> => {
+    setBusy('check'); setError(null); setNotice(null);
+    try {
+      setCheck(await call<CheckResult>('/admin/payments/test', {}));
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'The check could not be run.');
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const sendPrompt = async (): Promise<void> => {
+    setBusy('prompt'); setError(null); setNotice(null);
+    try {
+      const res = await call<{ message: string; note: string }>('/admin/payments/prompt', {
+        phone: testPhone.trim(),
+        amount: Number(testAmount),
+      });
+      setNotice(res.message + ' ' + res.note);
+      setConfirmPrompt(false);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'The prompt could not be sent.');
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  if (!d) {
+    return (
+      <section>
+        <h2>Payments</h2>
+        {error ? <div className="err">{error}</div> : <p className="muted">Loading…</p>}
+      </section>
+    );
+  }
+
+  const live = d.deposits && d.environment === 'production';
+
+  return (
+    <>
+      <section>
+        <h2>M-Pesa</h2>
+
+        {d.unreadable && (
+          <div className="err">
+            The saved credentials <b>cannot be decrypted</b>. JWT_SECRET or CREDENTIALS_KEY has
+            changed since they were entered, so nothing can be sent to Safaricom. Enter them
+            again below — the shortcode itself is unaffected.
+          </div>
+        )}
+        {d.mock && (
+          <div className="warn">
+            <b>PAYMENTS_MOCK is on.</b> Deposits are credited without any money arriving.
+            This must never be the case on the live platform.
+          </div>
+        )}
+        {!d.enabled && !d.unreadable && (
+          <div className="warn">
+            M-Pesa is <b>switched off</b>. Deposits and withdrawals are refused with a message
+            asking the trader to try again shortly. Save the credentials, check the connection,
+            then switch it on.
+          </div>
+        )}
+        {d.enabled && !d.deposits && (
+          <div className="err">
+            Switched on but incomplete, so every deposit is refused. Still missing:{' '}
+            <b>{d.missing.join(', ')}</b>.
+          </div>
+        )}
+        {d.environment === 'sandbox' && d.enabled && (
+          <div className="warn">
+            This is Safaricom&apos;s <b>sandbox</b>. Prompts appear and settle, but no real money
+            moves and nothing reaches your paybill.
+          </div>
+        )}
+        {error && <div className="err">{error}</div>}
+        {notice && <div className="ok">{notice}</div>}
+
+        <div className="grid">
+          <Stat k="Deposits" v={d.deposits ? 'Live' : 'Refused'} tone={d.deposits ? 'up' : 'down'} />
+          <Stat k="Withdrawals" v={d.withdrawals ? 'Live' : 'Refused'} tone={d.withdrawals ? 'up' : 'down'} />
+          <Stat k="Shortcode" v={d.shortcode || '—'} />
+          <Stat
+            k="Environment"
+            v={d.environment === 'production' ? 'Production' : 'Sandbox'}
+            tone={live ? 'up' : undefined}
+          />
+        </div>
+
+        {d.lastCheck && (
+          <p className={d.lastCheck.ok ? 'preview' : 'preview bad'}>
+            Connection checked {ago(d.lastCheck.at)} ago: {d.lastCheck.detail}
+          </p>
+        )}
+
+        <div className="adjust" style={{ marginTop: 14 }}>
+          <div className="row">
+            <label>
+              Environment
+              <select
+                value={environment}
+                onChange={(e) => setEnvironment(e.target.value as 'sandbox' | 'production')}
+              >
+                <option value="sandbox">Sandbox — test, no real money</option>
+                <option value="production">Production — real money</option>
+              </select>
+            </label>
+            <label>
+              Type
+              <select
+                value={shortcodeType}
+                onChange={(e) => setShortcodeType(e.target.value as 'paybill' | 'till')}
+              >
+                <option value="paybill">Paybill</option>
+                <option value="till">Till / Buy Goods</option>
+              </select>
+            </label>
+            <label>
+              Shortcode
+              <input
+                inputMode="numeric"
+                value={shortcode}
+                onChange={(e) => setShortcode(e.target.value.replace(/\D/g, ''))}
+                placeholder="e.g. 4123456"
+              />
+            </label>
+          </div>
+
+          <div className="row">
+            <Secret
+              label="Consumer key"
+              saved={d.saved.consumerKey}
+              value={consumerKey}
+              onChange={setConsumerKey}
+              hint="from the Daraja app"
+            />
+            <Secret
+              label="Consumer secret"
+              saved={d.saved.consumerSecret}
+              value={consumerSecret}
+              onChange={setConsumerSecret}
+              hint="from the Daraja app"
+            />
+            <Secret
+              label="Passkey"
+              saved={d.saved.passkey}
+              value={passkey}
+              onChange={setPasskey}
+              hint="Lipa na M-Pesa online passkey"
+            />
+          </div>
+
+          <p className="note nomargin">
+            These four are all a deposit needs. The consumer key and secret come from your app
+            on developer.safaricom.co.ke; the passkey comes from the Lipa na M-Pesa Online
+            product on the same shortcode. There is nothing to register at Safaricom&apos;s end
+            for deposits — the callback address is sent with every prompt.
+          </p>
+
+          <button className="btn ghost sm" onClick={() => setShowPayout(!showPayout)}>
+            {showPayout ? 'Hide payout settings' : 'Payout settings (withdrawals)'}
+          </button>
+
+          {showPayout && (
+            <>
+              <div className="row">
+                <label>
+                  Initiator name
+                  <input
+                    value={initiatorName}
+                    onChange={(e) => setInitiatorName(e.target.value)}
+                    placeholder="the B2C API operator username"
+                  />
+                </label>
+                <Secret
+                  label="Security credential"
+                  saved={d.saved.securityCredential}
+                  value={securityCredential}
+                  onChange={setSecurityCredential}
+                  hint="the generated string from the portal"
+                />
+              </div>
+              <div className="row">
+                <Secret
+                  label="Initiator password"
+                  saved={d.saved.initiatorPassword}
+                  value={initiatorPassword}
+                  onChange={setInitiatorPassword}
+                  hint="only if you have no generated credential"
+                />
+                <label>
+                  Safaricom certificate {d.saved.certificate
+                    ? <span className="pill">saved</span>
+                    : <span className="pill warn-pill">not set</span>}
+                  <input
+                    value={certificate}
+                    onChange={(e) => setCertificate(e.target.value)}
+                    placeholder="paste the .cer contents, only if using the password"
+                  />
+                </label>
+              </div>
+              <p className="note nomargin">
+                Withdrawals are authorised by a B2C API operator rather than by the passkey.
+                Either paste the <b>security credential</b> Safaricom&apos;s portal generates —
+                the shortest path — or give the initiator password together with their public
+                certificate, and it is computed here. Deposits work without any of this; only
+                withdrawals are held.
+              </p>
+            </>
+          )}
+
+          <div className="row">
+            <label style={{ flex: '1 1 100%' }}>
+              Reason
+              <input
+                value={reason}
+                onChange={(e) => { setReason(e.target.value); setNotice(null); }}
+                placeholder="e.g. connected the new paybill 4123456"
+              />
+            </label>
+          </div>
+
+          <div className="row">
+            <button className="btn" disabled={busy !== null} onClick={() => void save()}>
+              {busy === 'save' ? 'Saving…' : 'Save'}
+            </button>
+            <button className="btn ghost" disabled={busy !== null} onClick={() => void runCheck()}>
+              {busy === 'check' ? 'Checking…' : 'Check connection'}
+            </button>
+            {d.enabled ? (
+              <button className="btn ghost" disabled={busy !== null} onClick={() => void save(false)}>
+                Switch M-Pesa off
+              </button>
+            ) : (
+              <button className="btn" disabled={busy !== null} onClick={() => void save(true)}>
+                Switch M-Pesa on
+              </button>
+            )}
+          </div>
+
+          <p className="note nomargin">
+            A saved secret is never shown again, here or anywhere — leave a field blank to keep
+            what is stored, or type <b>clear</b> to remove it. Saving does not switch payments
+            on; that is the separate button, and it is refused until the four deposit fields are
+            all present.
+          </p>
+        </div>
+      </section>
+
+      {check && (
+        <section>
+          <h2>Connection check</h2>
+          <div className={check.ok ? 'ok' : 'err'}>{check.summary}</div>
+          <div className="tw">
+            <table>
+              <thead><tr><th>Step</th><th>Result</th><th>Detail</th></tr></thead>
+              <tbody>
+                {check.steps.map((s) => (
+                  <tr key={s.name}>
+                    <td>{s.name}</td>
+                    <td>{s.ok ? 'OK' : 'Failed'}</td>
+                    <td>{s.detail}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <p className="note">
+            The check proves the keys authenticate and that the shortcode and passkey are
+            accepted. It cannot prove the paybill is yours and live for this app — only a real
+            prompt shows that.
+          </p>
+        </section>
+      )}
+
+      <section>
+        <h2>Send a real test prompt</h2>
+        <p className="note nomargin">
+          This collects a real amount into your own shortcode. It is the only complete proof
+          that the paybill is live. The money lands in the paybill and is credited to no
+          trading account.
+        </p>
+        <div className="adjust" style={{ marginTop: 10 }}>
+          <div className="row">
+            <label>
+              Phone
+              <input
+                inputMode="tel"
+                value={testPhone}
+                onChange={(e) => { setTestPhone(e.target.value); setConfirmPrompt(false); }}
+                placeholder="0712345678"
+              />
+            </label>
+            <label>
+              Amount (KSh)
+              <input
+                inputMode="numeric"
+                value={testAmount}
+                onChange={(e) => { setTestAmount(e.target.value.replace(/\D/g, '')); setConfirmPrompt(false); }}
+                placeholder="1"
+              />
+            </label>
+          </div>
+          {confirmPrompt ? (
+            <div className="confirm">
+              <p>
+                Send an M-Pesa prompt for <b>{ksh(Number(testAmount) || 0)}</b> to{' '}
+                <b>{testPhone}</b>? Paying it moves real money into shortcode {d.shortcode}.
+              </p>
+              <div className="row">
+                <button className="btn" disabled={busy !== null} onClick={() => void sendPrompt()}>
+                  {busy === 'prompt' ? 'Sending…' : 'Yes, send it'}
+                </button>
+                <button className="btn ghost" onClick={() => setConfirmPrompt(false)}>Cancel</button>
+              </div>
+            </div>
+          ) : (
+            <button
+              className="btn ghost"
+              disabled={!testPhone.trim() || !Number(testAmount) || !d.deposits}
+              onClick={() => setConfirmPrompt(true)}
+            >
+              Send test prompt
+            </button>
+          )}
+          {!d.deposits && (
+            <p className="note nomargin">Switch M-Pesa on first — a prompt cannot be sent while it is off.</p>
+          )}
+        </div>
+      </section>
+
+      <section>
+        <h2>Callback address</h2>
+        {d.callbackReady ? (
+          <>
+            <p className="preview" style={{ wordBreak: 'break-all' }}>{d.callbackUrl}</p>
+            <p className="note nomargin">
+              Safaricom is given this with every request, so deposits need nothing registered at
+              their end. The secret segment is what keeps the address unguessable; it is stored
+              with the rest of the configuration and travels with the platform.
+            </p>
+          </>
+        ) : (
+          <div className="warn">
+            No callback address yet — PUBLIC_URL is not set on the trading service, so Safaricom
+            has nowhere to answer. Deposits are refused until it is.
+          </div>
+        )}
+      </section>
+
+      {d.awaitingResult.length > 0 && (
+        <section>
+          <h2>Payouts awaiting Safaricom&apos;s result</h2>
+          <div className="warn">
+            Safaricom has not answered on {d.awaitingResult.length}{' '}
+            {d.awaitingResult.length === 1 ? 'payout' : 'payouts'}. These are <b>not</b> refunded
+            automatically, because a B2C result cannot be read back and the money may already
+            have gone out. Check the M-Pesa statement, then settle each one here.
+          </div>
+          <div className="tw">
+            <table>
+              <thead>
+                <tr><th>Reference</th><th>Trader</th><th>Amount</th><th>To</th><th>Waiting</th><th /></tr>
+              </thead>
+              <tbody>
+                {d.awaitingResult.map((p) => (
+                  <PendingPayout key={p.reference} p={p} onDone={() => void load()} />
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
+
+      {d.history.length > 0 && (
+        <section>
+          <h2>Changes</h2>
+          <div className="tw">
+            <table>
+              <thead>
+                <tr><th>When</th><th>Changed</th><th>Shortcode</th><th>On</th><th>By</th><th>Reason</th></tr>
+              </thead>
+              <tbody>
+                {d.history.map((h) => (
+                  <tr key={h.id}>
+                    <td>{ago(h.createdAt)} ago</td>
+                    <td>{h.fields.join(', ')}</td>
+                    <td>{h.shortcode ?? '—'}</td>
+                    <td>{h.enabled ? 'yes' : 'no'}</td>
+                    <td>{h.admin}</td>
+                    <td>{h.reason}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <p className="note">
+            Which fields changed, never their values. A credential history in plain text would be
+            worse than no history at all.
+          </p>
+        </section>
+      )}
+    </>
+  );
+}
+
+/**
+ * One payout with no result, and the two ways out of it.
+ *
+ * Marking it paid needs the receipt from the statement, so the record points at
+ * the line it was settled from rather than at somebody's recollection.
+ */
+function PendingPayout({ p, onDone }: {
+  p: { reference: string; user: string; amount: number; phone: string; minutes: number; indeterminate: boolean };
+  onDone: () => void;
+}): JSX.Element {
+  const [open, setOpen] = useState(false);
+  const [outcome, setOutcome] = useState<'paid' | 'failed'>('paid');
+  const [receipt, setReceipt] = useState('');
+  const [reason, setReason] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const submit = async (): Promise<void> => {
+    setBusy(true); setError(null);
+    try {
+      await call('/admin/payments/payouts/' + encodeURIComponent(p.reference) + '/resolve', {
+        outcome,
+        receipt: receipt.trim(),
+        reason: reason.trim(),
+      });
+      setOpen(false);
+      onDone();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not settle it.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <>
+      <tr>
+        <td>{p.reference}</td>
+        <td>{p.user}</td>
+        <td>{ksh(p.amount)}</td>
+        <td>{p.phone}</td>
+        <td>{p.indeterminate ? 'timed out' : p.minutes + 'm'}</td>
+        <td>
+          <button className="btn ghost sm" onClick={() => setOpen(!open)}>
+            {open ? 'Close' : 'Settle'}
+          </button>
+        </td>
+      </tr>
+      {open && (
+        <tr>
+          <td colSpan={6}>
+            {error && <div className="err">{error}</div>}
+            <div className="adjust">
+              <div className="row">
+                <label>
+                  What the statement shows
+                  <select value={outcome} onChange={(e) => setOutcome(e.target.value as 'paid' | 'failed')}>
+                    <option value="paid">It was paid — close it as sent</option>
+                    <option value="failed">It never went out — refund the trader</option>
+                  </select>
+                </label>
+                {outcome === 'paid' && (
+                  <label>
+                    M-Pesa receipt
+                    <input
+                      value={receipt}
+                      onChange={(e) => setReceipt(e.target.value.toUpperCase())}
+                      placeholder="e.g. QKA81LK5CY"
+                    />
+                  </label>
+                )}
+                <label>
+                  Note
+                  <input
+                    value={reason}
+                    onChange={(e) => setReason(e.target.value)}
+                    placeholder="e.g. found on the 14:02 statement line"
+                  />
+                </label>
+              </div>
+              <button
+                className="btn"
+                disabled={busy || reason.trim().length < 3 || (outcome === 'paid' && !receipt.trim())}
+                onClick={() => void submit()}
+              >
+                {busy ? 'Settling…' : outcome === 'paid' ? 'Close as paid' : 'Refund the trader'}
+              </button>
+              <p className="note nomargin">
+                Refunding returns {ksh(p.amount)} to {p.user}. Do this only once the statement
+                shows the money did not leave — it cannot be undone from here.
+              </p>
+            </div>
+          </td>
+        </tr>
+      )}
+    </>
+  );
 }

@@ -15,6 +15,7 @@ import { priceFeed } from './services/prices.js';
 import { tradingEngine } from './services/trading.js';
 import { primeNews } from './services/news.js';
 import { startReconciliation } from './services/wallet.js';
+import { paymentConfig } from './services/payment-config.js';
 import { solvency } from './services/solvency.js';
 import { startFx } from './services/fx.js';
 import { exposureGuard } from './services/exposure.js';
@@ -93,6 +94,17 @@ async function main(): Promise<void> {
       // Reported unconditionally. An armed outcome rig must not be something
       // you have to know to go looking for.
       testRig: testRig.status(),
+      // Whether money can actually move, without naming a single credential.
+      // "The site is up but nothing can be deposited" is the failure most worth
+      // being able to see from outside.
+      payments: isSandbox
+        ? { provider: 'none' }
+        : {
+            provider: paymentConfig.get().provider,
+            environment: paymentConfig.get().environment,
+            deposits: paymentConfig.canCollect(),
+            withdrawals: paymentConfig.canPayout(),
+          },
     });
   });
 
@@ -191,6 +203,11 @@ async function main(): Promise<void> {
 
   const server = createServer(app);
 
+  // The M-Pesa configuration lives in the database and is set in the console,
+  // so both services read it: the trading app to take payments, the console to
+  // show and change it. The sandbox has no database and no payments at all.
+  if (!isSandbox) paymentConfig.start();
+
   if (isSandbox) {
     // Its own markets, seeded from this process's own random bytes at boot. The
     // live price feed is deliberately not started: the sandbox neither reads it
@@ -210,7 +227,7 @@ async function main(): Promise<void> {
     // having to remember to update it.
     // Keeps the live house edge in step with the console without a redeploy.
     settings.start();
-    solvency.startFloatSync();
+    await solvency.startFloatSync();
     startFx();
     // Settlement reads the last digit at the precision the ticket displayed,
     // and SQL cannot know what that is. Publishing it here keeps the database
@@ -247,6 +264,7 @@ async function main(): Promise<void> {
     }
     tradingEngine.stop();
     exposureGuard.stop();
+    paymentConfig.stop();
     priceFeed.stop();
     hub.stop();
     server.close(() => process.exit(0));

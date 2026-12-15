@@ -47,27 +47,45 @@ export const env = {
   supabaseServiceKey: str('SUPABASE_SERVICE_ROLE_KEY'),
 
   jwtSecret: str('JWT_SECRET'),
-  /** Secret path segment on the callback URL, shared with whichever provider. */
-  webhookToken: str('PALPLUSS_WEBHOOK_TOKEN') || str('INTASEND_WEBHOOK_TOKEN'),
+  /**
+   * Seals credentials that are stored in the database rather than here.
+   *
+   * Optional: without it a key is derived from JWT_SECRET, so connecting a
+   * shortcode from the console needs no host access at all. Set it when you
+   * want to rotate the session signing key without having to re-enter the
+   * M-Pesa credentials — see server/src/lib/secrets.ts.
+   */
+  credentialsKey: str('CREDENTIALS_KEY'),
+  /**
+   * Secret path segment on the callback URL.
+   *
+   * Now normally generated and held with the rest of the payment configuration,
+   * in the database, so there is nothing to invent and nothing to copy between
+   * hosts. This remains only to seed an existing deployment on first boot.
+   */
+  webhookToken: str('MPESA_WEBHOOK_TOKEN') || str('INTASEND_WEBHOOK_TOKEN'),
 
   /**
-   * Which M-Pesa provider is live. Both adapters normalise to one shape, so
-   * this is the only thing that has to change to switch.
+   * M-Pesa, read directly from Safaricom's Daraja API.
+   *
+   * These are a bootstrap, not the configuration. The live values live in the
+   * `payment_credentials` table and are set in the operations console, because
+   * a paybill number that can only be corrected by someone with the host
+   * dashboard is a paybill number that stays wrong. If these are present and
+   * the table is empty they seed it once, so a deployment that was already
+   * configured this way keeps working; after that the console is authoritative.
    */
-  paymentsProvider: str('PAYMENTS_PROVIDER', 'palpluss') as 'palpluss' | 'intasend',
-
-  palpluss: {
-    apiKey: str('PALPLUSS_API_KEY'),
-    baseUrl: str('PALPLUSS_BASE_URL', 'https://api.palpluss.com').replace(/\/+$/, ''),
-    /**
-     * Their endpoint pages document /v1/... while their machine-readable index
-     * lists /api/... . These are overridable so a wrong guess is a setting to
-     * change rather than a deploy to wait for.
-     */
-    stkPath: str('PALPLUSS_STK_PATH', '/v1/payments/stk'),
-    b2cPath: str('PALPLUSS_B2C_PATH', '/v1/b2c/payouts'),
-    txnPath: str('PALPLUSS_TXN_PATH', '/v1/transactions/{id}'),
-    balancePath: str('PALPLUSS_BALANCE_PATH', '/v1/wallets/service/balance'),
+  mpesa: {
+    environment: str('MPESA_ENVIRONMENT', 'sandbox') as 'sandbox' | 'production',
+    shortcode: str('MPESA_SHORTCODE'),
+    shortcodeType: str('MPESA_SHORTCODE_TYPE', 'paybill') as 'paybill' | 'till',
+    consumerKey: str('MPESA_CONSUMER_KEY'),
+    consumerSecret: str('MPESA_CONSUMER_SECRET'),
+    passkey: str('MPESA_PASSKEY'),
+    initiatorName: str('MPESA_INITIATOR_NAME'),
+    initiatorPassword: str('MPESA_INITIATOR_PASSWORD'),
+    securityCredential: str('MPESA_SECURITY_CREDENTIAL'),
+    certificate: str('MPESA_CERTIFICATE'),
   },
 
   intasend: {
@@ -393,9 +411,12 @@ function assertSandboxIsolated(): void {
   const leaks: string[] = [];
   if (env.supabaseUrl) leaks.push('SUPABASE_URL');
   if (env.supabaseServiceKey) leaks.push('SUPABASE_SERVICE_ROLE_KEY');
-  if (env.palpluss.apiKey) leaks.push('PALPLUSS_API_KEY');
+  if (env.mpesa.consumerSecret) leaks.push('MPESA_CONSUMER_SECRET');
+  if (env.mpesa.passkey) leaks.push('MPESA_PASSKEY');
+  if (env.mpesa.securityCredential) leaks.push('MPESA_SECURITY_CREDENTIAL');
+  if (env.mpesa.initiatorPassword) leaks.push('MPESA_INITIATOR_PASSWORD');
   if (env.intasend.secretKey) leaks.push('INTASEND_SECRET_KEY');
-  if (env.webhookToken) leaks.push('PALPLUSS_WEBHOOK_TOKEN / INTASEND_WEBHOOK_TOKEN');
+  if (env.webhookToken) leaks.push('MPESA_WEBHOOK_TOKEN / INTASEND_WEBHOOK_TOKEN');
 
   if (leaks.length) {
     throw new Error(
@@ -447,7 +468,7 @@ export function assertEnv(): void {
 
   // Mock payments credit a real balance without any money arriving. On a
   // production deployment that is a free-money bug: those balances become
-  // withdrawable the moment a live Palpluss key is configured. Refuse to boot
+  // withdrawable the moment a live shortcode is connected. Refuse to boot
   // rather than let the two settings ever be combined by accident.
   if (env.isProd && env.paymentsMock) {
     throw new Error(
@@ -455,25 +476,21 @@ export function assertEnv(): void {
       'deposits without taking payment. Unset it, or run with NODE_ENV=development.'
     );
   }
-  const providerKey =
-    env.paymentsProvider === 'intasend' ? env.intasend.secretKey : env.palpluss.apiKey;
-  const providerVar =
-    env.paymentsProvider === 'intasend' ? 'INTASEND_SECRET_KEY' : 'PALPLUSS_API_KEY';
 
-  if (!env.paymentsMock && !providerKey) {
-    console.warn(
-      '[fpesa] ' + providerVar + ' is not set — deposits and withdrawals will be ' +
-      'rejected. Set PAYMENTS_MOCK=true to exercise the flow without live keys.'
+  // Payment credentials are no longer required at boot: they are entered in the
+  // operations console and picked up while running. Refusing to start without
+  // them would mean a platform that cannot be brought up in order to be
+  // configured. The console reports loudly when nothing is connected, and
+  // deposits are refused with a message that says so.
+  if (!env.paymentsMock && !env.mpesa.consumerKey) {
+    console.log(
+      '[fpesa] no M-Pesa credentials in the environment — reading them from the ' +
+      'operations console (Payments). Deposits and withdrawals stay refused until ' +
+      'a shortcode is connected and switched on there.'
     );
   }
-  if (!env.paymentsMock && providerKey && !env.webhookToken) {
-    console.warn(
-      '[fpesa] no webhook token is set, so the callback URL has no secret in it. ' +
-      'Set PALPLUSS_WEBHOOK_TOKEN before taking live payments.'
-    );
-  }
-  if (env.paymentsProvider === 'intasend' &&
-      !env.paymentsMock && env.intasend.secretKey && !env.intasend.webhookChallenge) {
+
+  if (!env.paymentsMock && env.intasend.secretKey && !env.intasend.webhookChallenge) {
     console.warn(
       '[fpesa] INTASEND_WEBHOOK_CHALLENGE is not set — provider callbacks cannot ' +
       'be authenticated, so they will be ignored and settlement will fall back ' +

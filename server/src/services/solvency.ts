@@ -1,6 +1,6 @@
 import { db } from '../lib/db.js';
 import { env } from '../env.js';
-import { PROVIDER, walletBalance } from './payments.js';
+import { walletBalance } from './payments.js';
 
 export type BookFloat = {
   cash: number;
@@ -65,15 +65,37 @@ class SolvencyView {
    * The float is supposed to describe money that can actually be paid out. Set
    * by hand it is correct only until someone moves funds, and a float above the
    * real balance authorises winnings that cannot be paid — the exact failure the
-   * guard exists to prevent. Palpluss reports its B2C balance, so this reads it
-   * rather than trusting anyone to remember.
+   * guard exists to prevent. Where a provider will report its payout balance,
+   * this reads it rather than trusting anyone to remember.
+   *
+   * **Nothing reports it now.** Safaricom's account-balance API answers to a
+   * callback rather than to the caller, so going direct means this loop has
+   * nothing to poll and the float is whatever the console says it is. The loop
+   * is kept because the shape is right and a provider that does answer can be
+   * plugged back in — but the honest position today is that the operator must
+   * lower the float themselves when they take money out, and the console says
+   * so in those words rather than implying a sync that is not happening.
    *
    * A failed read changes nothing: the last synced figure stands, which is
    * conservative in the direction that matters, because a wallet that has been
    * topped up simply keeps the smaller ceiling until the next poll succeeds.
    */
-  startFloatSync(everyMs = 60_000): void {
-    if (this.floatTimer || PROVIDER !== 'palpluss') return;
+  async startFloatSync(everyMs = 60_000): Promise<void> {
+    if (this.floatTimer) return;
+
+    // Ask once before committing to a timer. If the provider cannot answer at
+    // all there is nothing to poll, and a minute-by-minute loop that provably
+    // does nothing is worse than no loop: it reads, in the log and in the code,
+    // like the float is being kept honest automatically when it is not.
+    if ((await walletBalance()) === null) {
+      console.log(
+        '[solvency] the provider reports no payout balance, so the operator float is ' +
+        'whatever the console says it is. Lower it yourself when you take money out ' +
+        'of the paybill — the guard trusts it completely.'
+      );
+      return;
+    }
+
     const sync = async (): Promise<void> => {
       try {
         const balance = await walletBalance();

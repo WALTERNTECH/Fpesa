@@ -436,3 +436,12 @@ h2 .close {
   border-radius: 8px;
   color: #8a5a00;
 }
+
+/* A credential field says whether something is held, never what. The two
+   states need to read differently at a glance, because "not set" on the
+   passkey is the whole explanation for why deposits are failing. */
+.pill.warn-pill { background: #fff6e5; color: #7a5300; }
+
+/* The payment form is longer than the others and its secrets must not be
+   legible over a shoulder in an office. */
+.adjust input[type='password'] { font-family: inherit; letter-spacing: 2px; }

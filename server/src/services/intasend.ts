@@ -330,3 +330,26 @@ export function challengeMatches(body: Record<string, unknown>): boolean {
   if (!expected) return false;
   return body.challenge === expected;
 }
+
+/**
+ * IntaSend answers status queries for both collections and payouts, so neither
+ * kind has to be taken on trust from a callback.
+ *
+ * Declared here because the direct Safaricom integration cannot say the same —
+ * a B2C result is delivered once and never re-readable — and the wallet has to
+ * know which situation it is in before deciding what an unconfirmed success
+ * means. See payments.canVerify.
+ */
+export function canVerify(_kind: TxKind): boolean {
+  return true;
+}
+
+/**
+ * IntaSend exposes a wallet balance, but not one that means what the operator
+ * float means: it is their custodial wallet rather than the paybill being paid
+ * out of. Returning null keeps the float a stated figure rather than a number
+ * that looks synced and is not.
+ */
+export function walletBalance(): Promise<number | null> {
+  return Promise.resolve(null);
+}

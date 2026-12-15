@@ -79,17 +79,24 @@ APP_MODE=trader
 NODE_ENV=production
 PUBLIC_URL=https://www.fpesa.markets
 
-PAYMENTS_PROVIDER=palpluss
-PALPLUSS_API_KEY
-PALPLUSS_WEBHOOK_TOKEN
-PALPLUSS_BASE_URL         (host only — a trailing /v1 produces /v1/v1 and 404s)
-
 TRADE_HOUSE_EDGE          (11% at time of writing; now also settable in the console)
 OPERATOR_FLOAT
 DIGITAL_ENABLED=false     (leave false — see HANDOFF.md)
 ```
 
 Everything else in `.env.example` has a working default.
+
+**No payment variables.** M-Pesa is no longer configured by environment at all:
+the shortcode, keys, passkey and B2C initiator are entered in the console under
+**Payments**, stored sealed in the database, and read by the running service.
+They travel with the database, so moving host does not move them — which is
+most of the reason this migration is now a short list.
+
+One caveat worth knowing before you move: the credentials are sealed with a key
+derived from `JWT_SECRET` unless `CREDENTIALS_KEY` is set. **Carry `JWT_SECRET`
+across unchanged**, or set `CREDENTIALS_KEY` to the same value on both hosts.
+Change it and the console will tell you the credentials cannot be read and ask
+for them again — nothing is broken beyond that, but deposits stop until you do.
 
 ### Do not carry these across
 
@@ -159,11 +166,13 @@ Then update, in the same pass:
 
 - `PUBLIC_URL` on the trader
 - `UPSTREAM_URL` on the console
-- **the Palpluss callback URL**, in the Palpluss dashboard, to the new host
 
-That last one is easy to forget and silently breaks every deposit — the STK push
-succeeds, the callback goes to a dead host, and the trader's balance never
-moves until the reconciliation sweep catches it.
+There is no longer a callback URL to update anywhere. Safaricom is told the
+address on every single request, built from `PUBLIC_URL`, so getting that right
+is the whole of it — and getting it wrong breaks every deposit silently: the
+prompt succeeds, the callback goes to a dead host, and the balance only moves
+when the reconciliation sweep catches it. The console's Payments tab prints the
+exact address it will send, which is the fastest way to check.
 
 ## After it is up
 
@@ -183,8 +192,10 @@ nothing else exercises.
 ## Still open, unrelated to hosting
 
 - **15 of 19 deposits were failing**, mostly customers cancelling because the
-  M-Pesa prompt shows a Meru shop's name instead of yours. A Palpluss shortcode
-  problem, still the biggest thing between you and revenue.
+  M-Pesa prompt showed a Meru shop's name instead of yours. That was the
+  reseller's shortcode, and going direct is what fixes it: on your own paybill
+  the prompt carries your own name. Connect it in the console under Payments
+  and send one real test prompt to see what customers will see.
 - The digital product is built and dormant — see `HANDOFF.md`.
 - `TRADE_HOUSE_EDGE` is 11% but traders pay about 16.4%; the gap is stop-outs
   firing at five times the published rate.

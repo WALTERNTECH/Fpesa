@@ -1,18 +1,21 @@
-import { randomBytes } from 'node:crypto';
+import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { env } from '../env.js';
 import { db, pgErrorCode } from '../lib/db.js';
 import { hub } from '../realtime/hub.js';
 import { maskUsername } from './trading.js';
 import {
-  PROVIDER,
   PaymentError,
+  callbackUrl as buildCallbackUrl,
+  canVerify,
   getStatus,
   initiateB2CPayout,
   initiateStkPush,
+  newPayoutId,
   setMockSettlementHandler,
   type ProviderStatus,
   type TxKind,
 } from './payments.js';
+import { paymentConfig } from './payment-config.js';
 
 export type TxRow = {
   id: string;
@@ -75,15 +78,67 @@ function reference(kind: 'D' | 'W'): string {
   return kind + randomBytes(5).toString('hex').toUpperCase();
 }
 
+/**
+ * Where the provider sends the result.
+ *
+ * Safaricom is told this address on every single request rather than having it
+ * registered once in their portal, which is what makes a shortcode connectable
+ * from the console with no step at Safaricom's end — and what makes moving the
+ * platform between hosts a change to PUBLIC_URL rather than a support ticket.
+ *
+ * The secret segment comes from the stored configuration, so rotating it in the
+ * console takes effect on the next payment.
+ */
 function callbackUrl(): string {
-  if (!env.publicUrl) {
+  const url = buildCallbackUrl();
+  if (!url) {
     throw new WalletError(
       'CALLBACK_UNCONFIGURED',
       'Payments are not fully configured yet. Please contact support.',
       503
     );
   }
-  return env.publicUrl + '/api/webhooks/' + PROVIDER + '/' + env.webhookToken;
+  return url;
+}
+
+/**
+ * Refuses the request before anyone is charged if the shortcode is not ready.
+ *
+ * Checked here rather than left to the adapter because the failure modes read
+ * very differently: "mobile money is not switched on yet" is a true and
+ * actionable thing to say, whereas a Safaricom validation error arriving after a
+ * prompt was attempted looks to the trader like their own details were wrong.
+ */
+function assertCollectable(): void {
+  if (env.paymentsMock) return;
+  if (!paymentConfig.canCollect()) {
+    const cfg = paymentConfig.get();
+    console.warn(
+      '[wallet] deposit refused: ' +
+        (cfg.unreadable
+          ? 'stored credentials cannot be decrypted'
+          : !cfg.enabled
+            ? 'M-Pesa is saved but switched off in the console'
+            : 'missing ' + paymentConfig.missing().join(', '))
+    );
+    throw new WalletError(
+      'PAYMENTS_UNCONFIGURED',
+      'Deposits are not available right now. Please try again shortly.',
+      503
+    );
+  }
+}
+
+function assertPayable(): void {
+  if (env.paymentsMock) return;
+  if (!paymentConfig.canPayout()) {
+    console.warn('[wallet] withdrawal refused: missing ' + paymentConfig.missing().join(', '));
+    throw new WalletError(
+      'PAYMENTS_UNCONFIGURED',
+      'Withdrawals are not available right now. Nothing has been taken from your balance.',
+      503
+    );
+  }
 }
 
 /** Both are configurable; 0 removes our own ceiling. See env.ts. */
@@ -116,10 +171,11 @@ export async function startDeposit(user: {
   }
 
   const ref = reference('D');
-  // Fail before charging anyone if the callback address is not configured.
-  // Palpluss requires it on every STK request; IntaSend reads its own from
-  // their dashboard, but a deposit either way is worthless without a route
-  // back for the result.
+  // Fail before charging anyone if the shortcode or the callback address is
+  // not configured. Safaricom is sent the callback on every STK request, and a
+  // deposit with no route back for the result is worthless whatever the
+  // provider.
+  assertCollectable();
   callbackUrl();
 
   const { data, error } = await db
@@ -201,6 +257,7 @@ export async function startWithdrawal(user: {
   }
 
   const ref = reference('W');
+  assertPayable();
   const url = callbackUrl();
 
   // Reserve first: the balance is debited inside the same transaction that
@@ -259,6 +316,21 @@ export async function startWithdrawal(user: {
         ', not the registered ' + user.phone
       );
     }
+    // Recorded before the request leaves, not after it returns.
+    //
+    // On the direct integration this id is the only thing that will
+    // authenticate the result callback, and Safaricom can answer faster than a
+    // database write completes. Writing it afterwards left a window in which a
+    // genuine result arrived looking forged, was ignored, and stranded a payout
+    // that had actually gone out. Reserving it first closes that.
+    const payoutId = newPayoutId(ref);
+    if (payoutId) {
+      await db
+        .from('transactions')
+        .update({ provider_txn_id: payoutId, updated_at: new Date().toISOString() })
+        .eq('id', row.id);
+    }
+
     const provider = await initiateB2CPayout({
       phone,
       amount: value,
@@ -266,28 +338,51 @@ export async function startWithdrawal(user: {
       description: 'Fpesa withdrawal',
       callbackUrl: url,
       name: user.username,
+      payoutId: payoutId || undefined,
     });
-    await db
-      .from('transactions')
-      .update({ provider_txn_id: provider.providerId, updated_at: new Date().toISOString() })
-      .eq('id', row.id);
+
+    // IntaSend issues its own id, so the row is stamped on the way back
+    // instead. On Daraja the two are the same value and this is a no-op.
+    if (provider.providerId && provider.providerId !== payoutId) {
+      await db
+        .from('transactions')
+        .update({ provider_txn_id: provider.providerId, updated_at: new Date().toISOString() })
+        .eq('id', row.id);
+    }
 
     hub.toUser(user.id, { type: 'balance', realBalance: Number(reserved.balance) });
     return toPublicTx({ ...row, provider_txn_id: provider.providerId });
   } catch (err) {
-    // Payout never left our side — hand the money straight back.
-    //
     // The provider's own reason is recorded rather than a generic line. Five
-    // payouts failed here with "Payout could not be sent" against a funded B2C
+    // payouts once failed here with "Payout could not be sent" against a funded
     // wallet, and the record gave no way to tell that the thing actually empty
-    // was the separate service-fee balance. The reason is the whole value of
-    // the row when someone comes to ask why.
+    // was a separate fee balance. The reason is the whole value of the row when
+    // someone comes to ask why.
     const reason =
       err instanceof PaymentError && err.detail
         ? err.detail.slice(0, 500)
         : err instanceof Error && err.message
           ? 'Payout could not be sent: ' + err.message.slice(0, 400)
           : 'Payout could not be sent';
+
+    // The request went out and Safaricom never answered, so nobody knows
+    // whether the money left the paybill. Refunding here is how a platform pays
+    // twice for one withdrawal: the trader gets their balance back and the
+    // payment lands on their phone as well. So the transaction is held exactly
+    // as it is — reserved, pending, visible in the console's awaiting-result
+    // list — and a person settles it against the M-Pesa statement.
+    if (err instanceof PaymentError && err.code === 'PAYOUT_INDETERMINATE') {
+      await db
+        .from('transactions')
+        .update({ result_desc: reason, updated_at: new Date().toISOString() })
+        .eq('id', row.id);
+      console.error('[wallet] payout ' + ref + ' is INDETERMINATE and is NOT being refunded. ' + reason);
+      throw new WalletError(err.code, err.message, err.status);
+    }
+
+    // Everything else means the payout never left our side — the provider
+    // declined it, or we could not authenticate, or it was never configured.
+    // Hand the money straight back.
     await finaliseTransaction(ref, 'FAILED', null, null, reason);
     if (err instanceof PaymentError) throw new WalletError(err.code, err.message, err.status);
     throw new WalletError('WITHDRAWAL_FAILED', 'Could not send the payout.', 502);
@@ -365,9 +460,27 @@ export async function finaliseTransaction(
 }
 
 /**
- * Applies a provider callback. The webhook body is treated purely as a hint —
- * the real status is read back from IntaSend before any balance changes, so a
- * forged callback cannot credit an account even if the challenge string leaks.
+ * Applies a provider callback.
+ *
+ * ## Two different proofs, because the two flows differ
+ *
+ * **Collections** can be re-read from Safaricom at any time, so the body is
+ * treated purely as a hint: the status is confirmed against their API before any
+ * balance changes, and a claimed success that cannot be confirmed is not
+ * credited. A forged callback is therefore useless even if the URL leaks.
+ *
+ * **Payouts** cannot be re-read — Safaricom delivers a B2C result once and
+ * offers no query for it — so there is nothing to confirm against. What stands
+ * in for it is the originator id: a `<reference>-<128 bits>` value generated per
+ * payout, sent only to Safaricom, and stored on the transaction. A callback
+ * quoting it back could only have come from the party we sent it to. A payout
+ * callback whose id does not match the stored one is ignored outright, because
+ * acting on it would either pay a trader twice or refund money that has already
+ * left the paybill.
+ *
+ * The id is compared with `timingSafeEqual` — a plain `===` on a secret leaks
+ * its prefix to anyone willing to measure, and the whole value of the id is that
+ * it cannot be arrived at by guessing.
  */
 export async function handleProviderCallback(payload: {
   kind: TxKind;
@@ -383,35 +496,91 @@ export async function handleProviderCallback(payload: {
   let resultCode = payload.resultCode;
   let resultDesc = payload.resultDesc;
 
-  if (payload.providerId && !env.paymentsMock) {
-    const confirmed = await getStatus(payload.kind, payload.providerId);
-    if (confirmed) {
-      status = confirmed.status;
-      receipt = confirmed.receipt ?? receipt;
-      resultCode = confirmed.resultCode ?? resultCode;
-      resultDesc = confirmed.resultDesc ?? resultDesc;
-    } else if (status === 'SUCCESS') {
-      // Could not verify a claimed success — do not credit on the webhook alone.
-      // The reconciliation sweep will settle it once the provider answers.
-      console.warn('[wallet] unverified SUCCESS callback for ' + payload.reference + '; deferring');
+  // Safaricom's collection callback carries no account reference, so recover it
+  // from the id we stored when the prompt was sent.
+  let ref = payload.reference;
+  if (!ref && payload.providerId) {
+    const { data } = await db
+      .from('transactions')
+      .select('reference')
+      .eq('provider_txn_id', payload.providerId)
+      .maybeSingle();
+    ref = (data as { reference?: string } | null)?.reference ?? '';
+    if (!ref) {
+      console.warn(
+        '[wallet] callback for an id we never issued: ' + payload.providerId.slice(0, 40)
+      );
       return;
     }
   }
 
-  await finaliseTransaction(
-    payload.reference,
-    status,
-    receipt,
-    resultCode,
-    resultDesc,
-    payload.providerId
-  );
+  if (!env.paymentsMock && payload.providerId) {
+    if (canVerify(payload.kind)) {
+      const confirmed = await getStatus(payload.kind, payload.providerId);
+      if (confirmed) {
+        status = confirmed.status;
+        receipt = confirmed.receipt ?? receipt;
+        resultCode = confirmed.resultCode ?? resultCode;
+        resultDesc = confirmed.resultDesc ?? resultDesc;
+      } else if (status === 'SUCCESS') {
+        // Could not verify a claimed success — do not credit on the webhook
+        // alone. The sweep settles it once the provider answers.
+        console.warn('[wallet] unverified SUCCESS callback for ' + ref + '; deferring');
+        return;
+      }
+    } else if (!(await originatorMatches(ref, payload.providerId))) {
+      console.warn(
+        '[wallet] payout callback for ' + ref + ' did not quote the id we issued; ignoring'
+      );
+      return;
+    }
+  }
+
+  await finaliseTransaction(ref, status, receipt, resultCode, resultDesc, payload.providerId);
 }
 
 /**
+ * Whether a payout callback quoted back the id we gave Safaricom.
+ *
+ * Compared in constant time, and only ever against the id recorded on that one
+ * transaction — so this answers "did the party we sent this to send it back",
+ * which for a flow with no status API is the whole of the authentication.
+ */
+async function originatorMatches(ref: string, providerId: string): Promise<boolean> {
+  const { data } = await db
+    .from('transactions')
+    .select('provider_txn_id')
+    .eq('reference', ref)
+    .maybeSingle();
+  const stored = (data as { provider_txn_id?: string | null } | null)?.provider_txn_id ?? '';
+  if (!stored || stored.length !== providerId.length) return false;
+  return timingSafeEqual(Buffer.from(stored), Buffer.from(providerId));
+}
+
+/** Payouts with no result, reported once each so the log is not a drumbeat. */
+const shouted = new Set<string>();
+
+/**
  * Webhooks get lost. Every minute, any deposit or payout still pending after
- * two minutes is reconciled directly against IntaSend, and anything still
- * unresolved after 15 minutes is expired (refunding reserved payouts).
+ * two minutes is reconciled directly against the provider.
+ *
+ * ## Why a stuck payout is not simply expired
+ *
+ * Expiring a deposit costs nothing — the money either arrived or it did not, and
+ * Safaricom will say which. Expiring a *payout* refunds the trader's balance,
+ * and on the direct integration there is no way to ask whether the money
+ * already left the paybill. A blind refund after fifteen minutes would, on the
+ * day Safaricom is slow or our callback URL was briefly wrong, hand back money
+ * that had in fact been paid out — the platform paying twice for one
+ * withdrawal, repeatedly, with nothing in the record to show it.
+ *
+ * So an unverifiable payout is never settled by a timer. It stays pending, it
+ * is reported, and it appears in the console for an operator to resolve against
+ * the Safaricom statement. That is slower and it is correct; the trader's money
+ * is held, not lost, and the console says exactly how many are waiting.
+ *
+ * Where the provider can answer — IntaSend, or a collection on any provider —
+ * nothing changes: it is reconciled and expired as before.
  */
 export function startReconciliation(): void {
   const sweep = async (): Promise<void> => {
@@ -430,7 +599,9 @@ export function startReconciliation(): void {
       kind: TxKind;
     }>) {
       const ageMs = Date.now() - Date.parse(row.created_at);
-      if (row.provider_txn_id) {
+      const verifiable = canVerify(row.kind);
+
+      if (row.provider_txn_id && verifiable) {
         const confirmed = await getStatus(row.kind, row.provider_txn_id);
         if (confirmed && confirmed.status !== 'PENDING') {
           await finaliseTransaction(
@@ -440,11 +611,24 @@ export function startReconciliation(): void {
             confirmed.resultCode,
             confirmed.resultDesc
           );
+          shouted.delete(row.reference);
           continue;
         }
       }
-      if (ageMs > 15 * 60 * 1000) {
+
+      if (ageMs <= 15 * 60 * 1000) continue;
+
+      if (verifiable) {
         await finaliseTransaction(row.reference, 'EXPIRED', null, null, 'Timed out with no response');
+        shouted.delete(row.reference);
+      } else if (!shouted.has(row.reference)) {
+        shouted.add(row.reference);
+        console.error(
+          '[wallet] payout ' + row.reference + ' has had no result from Safaricom for ' +
+          Math.round(ageMs / 60000) + ' minutes. It is NOT being refunded automatically, ' +
+          'because the money may already have left the paybill. Check the M-Pesa ' +
+          'statement and resolve it in the console under Payments.'
+        );
       }
     }
   };

@@ -179,10 +179,17 @@ td.down { color: var(--down); font-weight: 600; }
   background: var(--surface-sunk, #f2f5fa);
   border: 1px solid var(--line);
   border-radius: 11px;
+  /* Five tabs do not fit a phone. Scrolling sideways keeps each label on one
+     line and readable; wrapping turned "The book" into two stacked words. */
+  overflow-x: auto;
+  scrollbar-width: none;
 }
+.tabs::-webkit-scrollbar { display: none; }
 .tabs button {
-  flex: 1;
+  flex: 1 0 auto;
   min-height: 38px;
+  white-space: nowrap;
+  padding: 0 12px;
   border: 0;
   border-radius: 8px;
   background: transparent;

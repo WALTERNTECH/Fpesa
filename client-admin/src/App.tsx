@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 
 /* ---------------------------------------------------------------- types */
 type Overview = {
@@ -245,44 +245,51 @@ function CredentialsPanel(): JSX.Element {
         Change the username or the password for this console. Leave a field blank to keep it.
       </p>
 
-      <div className="form">
-        <label htmlFor="cur">Current password</label>
-        <input
-          id="cur"
-          type="password"
-          autoComplete="current-password"
-          value={current}
-          onChange={(e) => setCurrent(e.target.value)}
-        />
-
-        <label htmlFor="un">New username</label>
-        <input
-          id="un"
-          type="text"
-          autoComplete="username"
-          placeholder="leave blank to keep it"
-          value={username}
-          onChange={(e) => setUsername(e.target.value)}
-        />
-
-        <label htmlFor="np">New password</label>
-        <input
-          id="np"
-          type="password"
-          autoComplete="new-password"
-          placeholder="leave blank to keep it"
-          value={next}
-          onChange={(e) => setNext(e.target.value)}
-        />
-
-        <label htmlFor="cp">Repeat new password</label>
-        <input
-          id="cp"
-          type="password"
-          autoComplete="new-password"
-          value={confirm}
-          onChange={(e) => setConfirm(e.target.value)}
-        />
+      <div className="adjust">
+        <div className="row">
+          <label>
+            Current password
+            <input
+              type="password"
+              autoComplete="current-password"
+              value={current}
+              onChange={(e) => setCurrent(e.target.value)}
+            />
+          </label>
+        </div>
+        <div className="row">
+          <label>
+            New username
+            <input
+              type="text"
+              autoComplete="username"
+              placeholder="leave blank to keep it"
+              value={username}
+              onChange={(e) => setUsername(e.target.value)}
+            />
+          </label>
+        </div>
+        <div className="row">
+          <label>
+            New password
+            <input
+              type="password"
+              autoComplete="new-password"
+              placeholder="leave blank to keep it"
+              value={next}
+              onChange={(e) => setNext(e.target.value)}
+            />
+          </label>
+          <label>
+            Repeat new password
+            <input
+              type="password"
+              autoComplete="new-password"
+              value={confirm}
+              onChange={(e) => setConfirm(e.target.value)}
+            />
+          </label>
+        </div>
       </div>
 
       {wantsPassword && next.length > 0 && next.length < 6 && (
@@ -309,6 +316,19 @@ function CredentialsPanel(): JSX.Element {
 
 function Dashboard({ onOut }: { onOut: () => void }): JSX.Element {
   const [tab, setTabState] = useState<Tab>(tabFromUrl);
+  const tabsRef = useRef<HTMLElement | null>(null);
+
+  /**
+   * Keep the open tab on screen.
+   *
+   * The bar scrolls sideways on a phone because five labels do not fit, which
+   * means a deep link can land on a tab that is off to the right — the panel
+   * is correct but nothing in the bar looks selected.
+   */
+  useEffect(() => {
+    const open = tabsRef.current?.querySelector('button[aria-pressed="true"]');
+    open?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }, [tab]);
 
   const setTab = useCallback((next: Tab): void => {
     setTabState(next);
@@ -370,7 +390,7 @@ function Dashboard({ onOut }: { onOut: () => void }): JSX.Element {
       </header>
 
       <main className="wrap">
-        <nav className="tabs">
+        <nav className="tabs" ref={tabsRef}>
           <button aria-pressed={tab === 'book'} onClick={() => setTab('book')}>The book</button>
           <button aria-pressed={tab === 'conditions'} onClick={() => setTab('conditions')}>
             Conditions

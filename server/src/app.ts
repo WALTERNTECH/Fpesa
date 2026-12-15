@@ -10,6 +10,7 @@ import { hub } from './realtime/hub.js';
 import { testRig } from './services/test-rig.js';
 import { priceFeed } from './services/prices.js';
 import { paymentConfig } from './services/payment-config.js';
+import { warmCaches } from './services/warm.js';
 import { authRouter } from './routes/auth.routes.js';
 import { marketRouter } from './routes/market.routes.js';
 import { tradeRouter } from './routes/trade.routes.js';
@@ -83,6 +84,27 @@ export function buildApp(): express.Express {
   // attachUser resolves a session against the users table. The sandbox has no
   // users table and no database, so it carries its own cookie check instead.
   if (!isSandbox) app.use(attachUser);
+
+  /**
+   * The house edge, the FX rate and the desk's payout ratio are set elsewhere
+   * and used here. They used to be kept current by intervals; with nothing
+   * running between requests, each request makes sure they are fresh before
+   * anything prices a trade from them.
+   *
+   * At most one refresh per instance per thirty seconds, so this is a no-op on
+   * all but a handful of requests. Health and the scheduler skip it: one must
+   * answer even when the database is unreachable, and the other does its own
+   * reading.
+   */
+  if (!isSandbox) {
+    app.use('/api', (req, res, next) => {
+      if (req.path === '/health' || req.path.startsWith('/cron')) {
+        next();
+        return;
+      }
+      void warmCaches().then(() => next(), () => next());
+    });
+  }
 
   app.get('/api/health', (_req, res) => {
     res.json({

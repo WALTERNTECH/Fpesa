@@ -4,6 +4,7 @@ import { env } from '../env.js';
 import { hub } from '../realtime/hub.js';
 import { solvency } from '../services/solvency.js';
 import { settings } from '../services/settings.js';
+import { forgetWarmCaches } from '../services/warm.js';
 import { paymentConfig } from '../services/payment-config.js';
 import { resetToken } from '../services/daraja.js';
 
@@ -57,6 +58,11 @@ internalRouter.post('/notify', (req, res) => {
   // triggers a read.
   if (claim.kind === 'edge') {
     void settings.refresh();
+    // The instance handling this notification is not necessarily the one that
+    // will price the next trade, so the refresh above only helps here. Marking
+    // the warm pass stale is what makes every other instance re-read on its
+    // next request instead of waiting out the thirty seconds.
+    forgetWarmCaches();
     res.json({ ok: true });
     return;
   }

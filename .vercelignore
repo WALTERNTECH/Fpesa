@@ -1,18 +1,15 @@
-# Only the console is deployed here, and only client-admin/dist is served.
-# The trader and sandbox bundles are deliberately not uploaded: each mode
-# serves exactly one bundle, and the one that shows the seed must not be
-# sitting in the same deployment as the one that takes deposits.
-client/
-client-sandbox/
+# Both deployments are built from this one repository, and APP_MODE decides
+# which client is built and copied into public/. Neither client is excluded
+# here: the isolation that matters is which bundle is *served*, and only one
+# ever reaches public/.
 logs/
 *.log
 supabase/
 .env
 .env.*
 
-# Kept in the repo for the persistent-host path (the trading engine still needs
-# one), but Vercel's service detector reads them as container services to
-# deploy and then refuses the build config below. Not deployed from here.
+# Kept in the repo for the persistent-host path, but the Vercel CLI reads
+# these as container services to deploy and then refuses the build config.
 Dockerfile
 .dockerignore
 fly.toml

@@ -61,6 +61,15 @@ const ACTIVE_MS = 700;
 const HIDDEN_MS = 10_000;
 /** How often to say "still here" for the online count. */
 const PRESENCE_MS = 30_000;
+/**
+ * How often to ask for the account as well as the price.
+ *
+ * Prices are computed and cost the server almost nothing; balances and
+ * positions are rows. The server sends them unprompted the instant anything
+ * settles, so this is only the slow heartbeat that catches a change made
+ * somewhere else — a deposit landing, another tab trading.
+ */
+const ACCOUNT_MS = 4_000;
 
 class MarketStream {
   private handlers = new Set<Handler>();
@@ -72,6 +81,7 @@ class MarketStream {
   /** Server clock of the last tick taken, so nothing is fetched twice. */
   private cursor = 0;
   private lastPresence = 0;
+  private lastAccount = 0;
   private failures = 0;
   private connected = false;
 
@@ -79,6 +89,7 @@ class MarketStream {
     if (!this.closed) return;
     this.closed = false;
     this.cursor = 0;
+    this.lastAccount = 0;
     void this.poll();
   }
 
@@ -147,6 +158,10 @@ class MarketStream {
     // lookup that usually finds nothing, and it is ignored when signed out.
     params.set('settle', '1');
     const now = Date.now();
+    if (now - this.lastAccount > ACCOUNT_MS) {
+      params.set('full', '1');
+      this.lastAccount = now;
+    }
     if (now - this.lastPresence > PRESENCE_MS) {
       params.set('present', '1');
       this.lastPresence = now;

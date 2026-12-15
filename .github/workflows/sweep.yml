@@ -1,0 +1,41 @@
+# The scheduler for the things that must happen with nobody watching.
+#
+# Vercel's Hobby plan allows one cron run a day, which is the daily entry in
+# vercel.json. This covers the gap: settlement for traders who closed the tab
+# before their position expired, epoch rotation during quiet stretches, and
+# the payment reconciliation sweep that notices money which arrived or left
+# without a callback.
+#
+# Five minutes is the shortest GitHub will schedule, and it is enough. A
+# trader with the app open settles in well under a second, because their own
+# poll triggers it; this is only for the ones who are not there. The outcome
+# was already decided by the price path either way — this is what tells them.
+name: sweep
+
+on:
+  schedule:
+    - cron: '*/5 * * * *'
+  workflow_dispatch:
+
+jobs:
+  sweep:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Settle, rotate and reconcile
+        env:
+          SWEEP_URL: ${{ secrets.SWEEP_URL }}
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+        run: |
+          if [ -z "$SWEEP_URL" ] || [ -z "$CRON_SECRET" ]; then
+            echo "SWEEP_URL or CRON_SECRET is not set on this repository."
+            echo "Nothing was swept. See DEPLOY.md."
+            exit 1
+          fi
+          code=$(curl -sS -o /tmp/sweep.json -w '%{http_code}' \
+            -H "Authorization: Bearer $CRON_SECRET" "$SWEEP_URL")
+          cat /tmp/sweep.json
+          echo
+          if [ "$code" != "200" ]; then
+            echo "Sweep returned HTTP $code"
+            exit 1
+          fi

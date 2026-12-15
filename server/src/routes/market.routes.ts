@@ -57,9 +57,10 @@ marketRouter.get('/stream', async (req, res) => {
 
   // Settle first, so a position that ended in the last second is already
   // closed by the time this response describes the account.
+  let settledNow = 0;
   if (user && req.query.settle === '1') {
     try {
-      await tradingEngine.settleDue(user.id);
+      settledNow = await tradingEngine.settleDue(user.id);
     } catch (err) {
       console.error('[stream] settlement sweep failed:', err);
     }
@@ -67,7 +68,19 @@ marketRouter.get('/stream', async (req, res) => {
 
   out.ticks = await priceFeed.ticksBetween(symbol, since, now);
 
-  if (user) {
+  /**
+   * Prices cost nothing to serve — they are computed, and the epoch row behind
+   * them is held briefly. The account does cost something, so it is not read
+   * on every poll of every trader.
+   *
+   * It is read when something actually happened, which settleDue has just
+   * told us, and otherwise on the slow heartbeat the client asks for. That
+   * keeps a settlement instant, which is the only part a trader can feel,
+   * without putting three queries behind every tick on the chart.
+   */
+  const full = settledNow > 0 || req.query.full === '1';
+
+  if (user && full) {
     const { data: settled } = await db
       .from('trades')
       .select('*')
@@ -105,10 +118,11 @@ marketRouter.get('/stream', async (req, res) => {
       };
     }
 
-    if (req.query.present === '1') {
-      const { data: online } = await db.rpc('fpesa_mark_present', { p_user: user.id });
-      out.online = Number(online ?? 0);
-    }
+  }
+
+  if (user && req.query.present === '1') {
+    const { data: online } = await db.rpc('fpesa_mark_present', { p_user: user.id });
+    out.online = Number(online ?? 0);
   }
 
   out.desk = exposureGuard.state();

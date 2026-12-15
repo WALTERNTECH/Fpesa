@@ -3,11 +3,14 @@
   "buildCommand": "npm run build:vercel",
   "outputDirectory": "public",
   "functions": {
-    "api/[...path].mjs": {
+    "api/index.mjs": {
       "maxDuration": 30,
       "memory": 1024
     }
   },
+  "rewrites": [
+    { "source": "/api/(.*)", "destination": "/api/index?__path=/api/$1" }
+  ],
   "crons": [
     { "path": "/api/cron/sweep", "schedule": "17 2 * * *" }
   ]

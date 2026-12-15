@@ -12,3 +12,6 @@ Thumbs.db
 .idea/
 coverage/
 *.tsbuildinfo
+
+.vercel
+.env*

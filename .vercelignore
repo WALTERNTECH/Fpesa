@@ -1,0 +1,18 @@
+# Only the console is deployed here, and only client-admin/dist is served.
+# The trader and sandbox bundles are deliberately not uploaded: each mode
+# serves exactly one bundle, and the one that shows the seed must not be
+# sitting in the same deployment as the one that takes deposits.
+client/
+client-sandbox/
+logs/
+*.log
+supabase/
+.env
+.env.*
+
+# Kept in the repo for the persistent-host path (the trading engine still needs
+# one), but Vercel's service detector reads them as container services to
+# deploy and then refuses the build config below. Not deployed from here.
+Dockerfile
+.dockerignore
+fly.toml

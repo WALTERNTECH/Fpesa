@@ -1,3 +1,16 @@
+# MOVED OUT OF THE REPO ROOT ON PURPOSE.
+#
+# Render only reads a Blueprint named render.yaml at the repo root, so this
+# file does nothing where it now sits. It is kept because it is the complete
+# description of the three services, and because the trading app still needs a
+# host that runs a process rather than a function.
+#
+# It was moved because the Vercel CLI reads render.yaml and auto-detects its
+# services as containers to deploy, which overrides the Vercel build config and
+# leaves the API with no function behind it. There is no opt-out flag.
+#
+# To go back to Render: move this file to the repo root again.
+#
 # Render Blueprint for Fpesa.
 # One web service builds the React client and serves it alongside the API and
 # the market WebSocket, so there is a single origin and no CORS in production.

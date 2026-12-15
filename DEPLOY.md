@@ -1,3 +1,83 @@
+# Where Fpesa runs
+
+Two halves, two hosts, for one reason: **the console is request-in, database-out,
+and the trading app is not.**
+
+| | Host | Why |
+|---|---|---|
+| Operations console | **Vercel** — `fpesa-admin` | Mounts no trading surface, no WebSocket, no timers. A function is enough. |
+| Trading app | needs a host that runs a **process** | Price engine at 4 ticks a second, a WebSocket hub, a settlement timer per open position. |
+| Sandbox | same | Runs its own market in memory. |
+
+Render ran all three until 29 October 2026, when the workspace was suspended
+for billing. Its API will not resume a billing suspension — only paying the
+invoice in the Render dashboard does that. `deploy/render.yaml` still describes
+all three services if you go back; move it to the repo root to use it.
+
+## The console on Vercel
+
+Live at **https://fpesa-admin.vercel.app**, and
+**https://fpesa-admin.vercel.app/?tab=payments** opens straight on the M-Pesa
+screen. It redeploys on every push to `main`.
+
+`api/[...path].mjs` imports `server/dist/app.js` — never `index.js`. That split
+is the whole reason the console can run here at all: `index.js` owns the price
+engine, the WebSocket hub and the settlement timers, and importing it to get a
+request handler would start all of that, once per cold start, on a machine that
+is about to be frozen. `app.js` has nothing to start.
+
+### Environment
+
+Set in the project already:
+
+| Variable | Value |
+|---|---|
+| `APP_MODE` | `admin` |
+| `SUPABASE_URL` | `https://mrsxvdxaoogamhkdqejp.supabase.co` |
+
+You must add these two yourself — they are secrets and they go straight from
+their own dashboard into Vercel, never through anything else:
+
+| Variable | Where it comes from |
+|---|---|
+| `SUPABASE_SERVICE_ROLE_KEY` | Supabase → Project Settings → API. Full write access to every balance. |
+| `JWT_SECRET` | The same value the trading app uses. At least 32 characters. |
+
+```
+vercel env add SUPABASE_SERVICE_ROLE_KEY production
+vercel env add JWT_SECRET production
+vercel deploy --prod
+```
+
+Until both are set, `/api/health` returns 500 and the login screen cannot sign
+anyone in. The page itself still loads, because it is static.
+
+`UPSTREAM_URL` is optional and points at the trading app once it has a home.
+Without it the console works and the book simply reports that the trading app
+is unreachable.
+
+**`JWT_SECRET` must not change once an M-Pesa shortcode has been saved.** The
+key that encrypts the stored credentials is derived from it, so changing it
+turns every saved secret into something the platform cannot read, and deposits
+go back to being refused until you re-enter them in the console. Set
+`CREDENTIALS_KEY` to a separate value if you want to be able to rotate
+`JWT_SECRET` freely — but then *every* service that touches payments needs that
+same `CREDENTIALS_KEY`, or one of them seals what the other cannot open.
+
+### Why the trading app is not here
+
+`client/src/lib/ws.ts` opens a WebSocket to `/ws` and has no polling fallback,
+and `hub.attach(server)` needs an `http.Server` that a serverless function does
+not have. Beyond the transport, the engine is built on things that only exist
+in a process that keeps running: a tick every 250 ms, a `setTimeout` per open
+position, and an epoch whose seed is published when it closes.
+
+It can be made to work without one — the prices are derived from a seed and a
+tick index, so any tick is computable on demand rather than pushed — but that
+is a rewrite of the engine, not a deployment setting: lazy epoch rotation,
+settlement computed when asked for instead of on a timer, and polling in place
+of the stream. Worth doing deliberately, if at all.
+
 # Putting Fpesa on fpesa.markets
 
 Two routes. **Route A takes about fifteen minutes and needs nothing from this

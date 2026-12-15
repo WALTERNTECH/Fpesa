@@ -163,8 +163,43 @@ function Stat({ k, v, tone }: { k: string; v: string; tone?: 'up' | 'down' }): J
   );
 }
 
+type Tab = 'book' | 'conditions' | 'accounts' | 'payments';
+const TABS: Tab[] = ['book', 'conditions', 'accounts', 'payments'];
+
+/**
+ * The open tab, kept in the URL.
+ *
+ * Not for navigation's sake — there are four tabs and a back button nobody
+ * needs. It is so a link can point at one: "go to the console and set the
+ * shortcode" is a thing that gets said to somebody, and a link that lands on
+ * the Payments tab is the difference between that working and a reply asking
+ * where it is. replaceState rather than pushState keeps the back button
+ * meaning "leave the console" rather than "undo a click".
+ */
+function tabFromUrl(): Tab {
+  try {
+    const asked = new URLSearchParams(window.location.search).get('tab');
+    return TABS.find((t) => t === asked) ?? 'book';
+  } catch {
+    return 'book';
+  }
+}
+
 function Dashboard({ onOut }: { onOut: () => void }): JSX.Element {
-  const [tab, setTab] = useState<'book' | 'conditions' | 'accounts' | 'payments'>('book');
+  const [tab, setTabState] = useState<Tab>(tabFromUrl);
+
+  const setTab = useCallback((next: Tab): void => {
+    setTabState(next);
+    try {
+      const url = new URL(window.location.href);
+      if (next === 'book') url.searchParams.delete('tab');
+      else url.searchParams.set('tab', next);
+      window.history.replaceState(null, '', url);
+    } catch {
+      // A URL the browser will not let us rewrite changes nothing that matters.
+    }
+  }, []);
+
   const [d, setD] = useState<Overview | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [at, setAt] = useState<Date | null>(null);
@@ -2156,8 +2191,18 @@ function PendingPayout({ p, onDone }: {
                 {busy ? 'Settling…' : outcome === 'paid' ? 'Close as paid' : 'Refund the trader'}
               </button>
               <p className="note nomargin">
-                Refunding returns {ksh(p.amount)} to {p.user}. Do this only once the statement
-                shows the money did not leave — it cannot be undone from here.
+                {outcome === 'paid' ? (
+                  <>
+                    Closing it as paid leaves {ksh(p.amount)} off {p.user}&apos;s balance, where it
+                    already is. Do this only once the statement shows the money left.
+                  </>
+                ) : (
+                  <>
+                    Refunding returns {ksh(p.amount)} to {p.user}. Do this only once the statement
+                    shows the money did <b>not</b> leave — if it did, the platform has paid twice.
+                  </>
+                )}{' '}
+                Neither can be undone from here.
               </p>
             </div>
           </td>

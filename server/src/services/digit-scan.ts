@@ -30,28 +30,23 @@ import { normalCdf } from '../lib/stats.js';
 /** Ticks kept per instrument. Enough to measure a real lean, bounded. */
 const WINDOW = 2000;
 
-const buffers = new Map<string, number[]>();
-let started = false;
-
 function digitOf(price: number, precision: number): number {
   return Math.abs(Math.round(price * Math.pow(10, precision))) % 10;
 }
 
-/** Starts recording closing digits for every instrument. Idempotent. */
-export function startDigitScan(): void {
-  if (started) return;
-  started = true;
-  priceFeed.subscribe((tick) => {
-    const precision = instrumentOr(tick.symbol).precision;
-    let buf = buffers.get(tick.symbol);
-    if (!buf) {
-      buf = [];
-      buffers.set(tick.symbol, buf);
-    }
-    buf.push(digitOf(tick.price, precision));
-    if (buf.length > WINDOW) buf.splice(0, buf.length - WINDOW);
-  });
-  console.log('[scan] recording closing digits for ' + INSTRUMENTS.length + ' instruments');
+/**
+ * Digits are read from the price path rather than accumulated from a tick
+ * subscription.
+ *
+ * The old version filled a 2000-tick buffer as prices arrived, which meant the
+ * scan reported nothing for the first eight minutes after any restart and
+ * reported less than it claimed for an hour after that. The digits were always
+ * a property of the epoch, not of how long the server had been watching.
+ */
+async function digitsOf(symbol: string, count: number): Promise<number[]> {
+  const precision = instrumentOr(symbol).precision;
+  const prices = await priceFeed.recentPrices(symbol, count);
+  return prices.map((p) => digitOf(p, precision));
 }
 
 export type MarketScan = {
@@ -135,13 +130,10 @@ function drawWindow(): number {
   return MIN_SAMPLES + Math.floor(Math.random() * (WINDOW - MIN_SAMPLES));
 }
 
-function scanOne(symbol: string, window: number): MarketScan | null {
-  const buf = buffers.get(symbol);
-  if (!buf || buf.length < MIN_SAMPLES) return null;
+async function scanOne(symbol: string, window: number): Promise<MarketScan | null> {
+  const slice = await digitsOf(symbol, window);
+  if (slice.length < MIN_SAMPLES) return null;
 
-  // Take the tail. A market that has not recorded the full window yet is
-  // measured over everything it has, which its samples count reports.
-  const slice = buf.length > window ? buf.slice(buf.length - window) : buf;
   const n = slice.length;
   let even = 0;
   for (const d of slice) if (d % 2 === 0) even++;
@@ -168,11 +160,11 @@ function scanOne(symbol: string, window: number): MarketScan | null {
   };
 }
 
-export function scanMarkets(): ScanResult {
+export async function scanMarkets(): Promise<ScanResult> {
   const window = drawWindow();
   const markets: MarketScan[] = [];
   for (const i of INSTRUMENTS) {
-    const m = scanOne(i.symbol, window);
+    const m = await scanOne(i.symbol, window);
     if (m) markets.push(m);
   }
   // Hardest lean first. That is the only ordering the data supports — and

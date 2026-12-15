@@ -154,8 +154,9 @@ adminRouter.get('/overview', async (_req, res) => {
       instrument.changePct = q.changePct;
     }
   } else {
-    const engine = priceFeed.engine();
-    const quote = priceFeed.stats();
+    const commitment = await priceFeed.commitment();
+    const params = await priceFeed.params();
+    const quote = await priceFeed.stats();
     const state = exposureGuard.state();
     instrument = {
       symbol: SYMBOL,
@@ -164,10 +165,10 @@ adminRouter.get('/overview', async (_req, res) => {
       price: quote.price,
       change: quote.change,
       changePct: quote.changePct,
-      provablyFair: engine !== null,
-      epoch: engine ? engine.commitment().epoch : null,
-      commitment: engine ? engine.commitment().seedHash : null,
-      params: engine ? engine.params() : null,
+      provablyFair: commitment !== null,
+      epoch: commitment ? commitment.epoch : null,
+      commitment: commitment ? commitment.seedHash : null,
+      params: commitment ? params : null,
     };
     desk = {
       open: state.open,

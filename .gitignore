@@ -15,3 +15,6 @@ coverage/
 
 .vercel
 .env*
+
+# Produced by scripts/vercel-build.mjs on every deploy.
+public/

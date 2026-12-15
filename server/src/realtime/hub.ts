@@ -93,8 +93,9 @@ class Hub {
           // no authority, so the worst a bad value can do is show nothing.
           if (!priceFeed.has(msg.symbol)) return;
           socket.watching = msg.symbol;
-          const t = priceFeed.current(msg.symbol);
-          this.send(socket, { type: 'tick', symbol: t.symbol, price: t.price, ts: t.ts });
+          void priceFeed.current(msg.symbol).then((t) => {
+            this.send(socket, { type: 'tick', symbol: t.symbol, price: t.price, ts: t.ts });
+          });
         }
       });
 
@@ -105,9 +106,10 @@ class Hub {
         this.clients.delete(socket);
       });
 
-      // Immediate snapshot so the UI paints without waiting for the next tick.
-      const t = priceFeed.current();
-      this.send(socket, { type: 'tick', symbol: t.symbol, price: t.price, ts: t.ts });
+      // Immediate snapshot so the UI paints without waiting for a poll.
+      void priceFeed.current().then((t) => {
+        this.send(socket, { type: 'tick', symbol: t.symbol, price: t.price, ts: t.ts });
+      });
     });
 
     // Drop half-open connections (mobile networks, sleeping laptops).
@@ -131,24 +133,15 @@ class Hub {
       this.broadcast({ type: 'presence', online: this.clients.size });
     }, 15_000);
 
-    // Five instruments at four ticks a second is twenty messages a second per
-    // client if every tick goes everywhere. A socket only receives the market
-    // it is actually displaying; positions on the others still settle, because
-    // settlement watches the feed directly rather than the socket.
-    priceFeed.subscribe((tick) => {
-      const payload = JSON.stringify({
-        type: 'tick', symbol: tick.symbol, price: tick.price, ts: tick.ts,
-      });
-      for (const socket of this.clients) {
-        if (socket.readyState !== WebSocket.OPEN) continue;
-        if ((socket.watching ?? SYMBOL) !== tick.symbol) continue;
-        try {
-          socket.send(payload);
-        } catch {
-          this.clients.delete(socket);
-        }
-      }
-    });
+    // Ticks are no longer pushed from here. Nothing generates them on a
+    // schedule any more — the price is derived from the epoch row when asked
+    // for — so clients read them from /api/market/stream instead. This hub
+    // keeps carrying the things that genuinely are events: settlements, chat,
+    // the activity feed, the desk state.
+    //
+    // On a host with no WebSocket server attached, nothing ever joins
+    // this.clients and every broadcast below is a no-op, which is exactly what
+    // should happen when the same code runs in a function.
   }
 
   private send(socket: Client, msg: OutboundMessage): void {

@@ -299,10 +299,10 @@ function legDirection(configured: 'BUY' | 'SELL' | 'AUTO'): 'BUY' | 'SELL' {
  * Null while the feed is still gathering samples, in which case the caller
  * falls back to whatever the trader already had selected.
  */
-export function pickBestMarket(durationSec: number): string | null {
-  const rows = priceFeed
-    .scan(durationSec, (symbol) => multiplierFor(durationSec, symbol))
-    .filter((r) => r.stopOutOdds !== null);
+export async function pickBestMarket(durationSec: number): Promise<string | null> {
+  const rows = (
+    await priceFeed.scan(durationSec, (symbol) => multiplierFor(durationSec, symbol))
+  ).filter((r) => r.stopOutOdds !== null);
   if (!rows.length) return null;
   rows.sort((a, z) => (a.stopOutOdds ?? 1) - (z.stopOutOdds ?? 1));
   return rows[0]!.symbol;
@@ -326,11 +326,11 @@ class TradingEngine {
   async start(): Promise<void> {
     await this.recoverOpenTrades();
 
-    // Watch every tick so a position that runs out of margin closes the moment
-    // it happens, rather than waiting for its expiry timer.
-    this.unsubscribeTicks = priceFeed.subscribe((tick) =>
-      this.checkLevels(tick.symbol, tick.price)
-    );
+    // Nothing subscribes to ticks any more, because nothing emits them. A
+    // barrier is no longer noticed as prices go past it — it is found by
+    // replaying the stretch the position was open for, at the point of
+    // settlement. Same ticks, same comparisons, same outcome, and it no longer
+    // depends on this process having been awake at the instant of the touch.
 
     this.leaderboardTimer = setInterval(() => void this.publishLeaderboard(), 20_000);
     void this.publishLeaderboard();
@@ -345,30 +345,75 @@ class TradingEngine {
   }
 
   /**
-   * Closes any position whose price barrier has been crossed. Runs on every
-   * tick, so it stays a plain scan over open positions — settlement itself is
-   * idempotent, so a race with the expiry timer resolves harmlessly.
+   * What a position did, decided by replaying the stretch it was open for.
+   *
+   * This is the change that lets positions settle without a process watching
+   * them. The old engine compared each arriving tick against the barriers and
+   * closed on the first touch; here the same ticks are generated from the
+   * epoch and walked in order, so the first touch is found the same way.
+   *
+   * Two things are better for it. The exit is the price at the instant the
+   * position ended rather than whenever a timer fired, and a stop-out that
+   * happened while nothing was running is still a stop-out — it used to be
+   * possible for a restart to carry a position straight past its barrier.
+   *
+   * Returns null when the market has no price for part of the window. A
+   * settlement must never invent the number that decides whether someone won.
    */
-  private checkLevels(symbol: string, price: number): void {
-    if (this.live.size === 0) return;
-    for (const pos of this.live.values()) {
-      // Every instrument ticks into this, so a position is only ever measured
-      // against its own market's price.
-      if (pos.symbol !== symbol) continue;
-      const hitStop =
-        pos.direction === 'BUY' ? price <= pos.stopOut : price >= pos.stopOut;
-      const hitTarget =
-        pos.direction === 'BUY' ? price >= pos.takeProfit : price <= pos.takeProfit;
-      if (!hitStop && !hitTarget) continue;
+  private async resolve(row: TradeRow): Promise<
+    { reason: 'EXPIRY' | 'STOP_OUT' | 'TAKE_PROFIT'; exit: number } | null
+  > {
+    const symbol = row.symbol;
+    const openedAt = new Date(row.opened_at).getTime();
+    const expiresAt = new Date(row.expires_at).getTime();
+    const stopOut = row.stop_out_price === null ? null : Number(row.stop_out_price);
+    const takeProfit = row.take_profit_price === null ? null : Number(row.take_profit_price);
 
-      this.live.delete(pos.id);
-      const timer = this.timers.get(pos.id);
-      if (timer) {
-        clearTimeout(timer);
-        this.timers.delete(pos.id);
+    // Fixed-payout products have no barrier: they are decided at expiry only,
+    // so the path between is irrelevant to them.
+    if (stopOut !== null && takeProfit !== null) {
+      const path = await priceFeed.pathBetween(symbol, openedAt, Math.min(expiresAt, Date.now()));
+      for (const tick of path) {
+        const hitStop =
+          row.direction === 'BUY' ? tick.price <= stopOut : tick.price >= stopOut;
+        const hitTarget =
+          row.direction === 'BUY' ? tick.price >= takeProfit : tick.price <= takeProfit;
+        if (hitStop) return { reason: 'STOP_OUT', exit: tick.price };
+        if (hitTarget) return { reason: 'TAKE_PROFIT', exit: tick.price };
       }
-      void this.settle(pos.id, hitStop ? 'STOP_OUT' : 'TAKE_PROFIT', pos.symbol);
     }
+
+    if (Date.now() < expiresAt) return null;
+
+    const exit = await priceFeed.priceAt(symbol, expiresAt);
+    if (exit === null) return null;
+    return { reason: 'EXPIRY', exit };
+  }
+
+  /**
+   * Settles everything that is due, for one trader or for all of them.
+   *
+   * This is what the poll endpoint and the sweep both call. Positions used to
+   * be closed by a timer per position, which is the one thing a function
+   * cannot hold, so the trigger moved to "somebody asked" plus a sweep for
+   * everyone who closed their tab.
+   */
+  async settleDue(userId?: string): Promise<number> {
+    let q = db.from('trades').select('*').eq('status', 'OPEN');
+    if (userId) q = q.eq('user_id', userId);
+    const { data, error } = await q.limit(200);
+    if (error) {
+      console.error('[trading] could not list open trades:', error.message);
+      return 0;
+    }
+    let settled = 0;
+    for (const row of (data ?? []) as TradeRow[]) {
+      const outcome = await this.resolve(row);
+      if (!outcome) continue;
+      await this.settle(row.id, outcome.reason, row.symbol, outcome.exit);
+      settled++;
+    }
+    return settled;
   }
 
   /**
@@ -389,9 +434,10 @@ class TradingEngine {
     for (const row of rows) {
       const trade = toPublicTrade(row);
       const msLeft = new Date(row.expires_at).getTime() - Date.now();
-      if (msLeft <= 0) {
-        await this.settle(row.id, 'EXPIRY', trade.symbol);
-      } else {
+      const outcome = await this.resolve(row);
+      if (outcome) {
+        await this.settle(row.id, outcome.reason, trade.symbol, outcome.exit);
+      } else if (msLeft > 0) {
         // Barriers have to be watched again after a restart, or a recovered
         // position could run past its stop-out untouched until expiry.
         this.track(trade);
@@ -458,7 +504,7 @@ class TradingEngine {
       throw new TradeError('UNKNOWN_MARKET', 'That market is not available for trading.');
     }
     const symbol = instrument.symbol;
-    const priceOnArrival = priceFeed.current(symbol).price;
+    const priceOnArrival = (await priceFeed.current(symbol)).price;
 
     if (!Number.isFinite(stake)) {
       throw new TradeError('INVALID_STAKE', 'Enter a valid trade amount.');
@@ -497,7 +543,7 @@ class TradingEngine {
 
     // The entry price is whatever the server's feed says right now — never a
     // value supplied by the browser.
-    const mid = priceFeed.current(symbol).price;
+    const mid = (await priceFeed.current(symbol)).price;
     const multiplier = multiplierFor(durationSec, symbol);
     // House edge, applied the way a broker applies a spread: the entry is
     // marked against the trader by edge/multiplier, so the expected cost is
@@ -720,7 +766,7 @@ class TradingEngine {
     // driftless, so where to stand can be chosen and which way to face cannot.
     const requested =
       params.symbol && params.symbol.toUpperCase() === 'AUTO'
-        ? pickBestMarket(durationSec) ?? SYMBOL
+        ? (await pickBestMarket(durationSec)) ?? SYMBOL
         : params.symbol ?? SYMBOL;
 
     const instrument = getInstrument(requested);
@@ -826,9 +872,16 @@ class TradingEngine {
   async settle(
     tradeId: string,
     reason: 'EXPIRY' | 'STOP_OUT' | 'TAKE_PROFIT',
-    symbol: string = SYMBOL
+    symbol: string = SYMBOL,
+    /**
+     * The price the position actually ended at. Passed in rather than read
+     * here, because "the price now" and "the price when this expired" stopped
+     * being the same thing once settlement stopped being driven by a timer —
+     * and it is the second one that decides the outcome.
+     */
+    exitPrice?: number
   ): Promise<void> {
-    const exit = priceFeed.current(symbol).price;
+    const exit = exitPrice ?? (await priceFeed.current(symbol)).price;
     this.live.delete(tradeId);
 
     // Null unless the test rig is armed, in which case it decides fixed-payout

@@ -1,8 +1,17 @@
 import { Router } from 'express';
+import { db } from '../lib/db.js';
 import { priceFeed, SYMBOL, TIMEFRAMES, type Timeframe } from '../services/prices.js';
 import { getInstrument, INSTRUMENTS } from '../services/instruments.js';
 import { getNews } from '../services/news.js';
-import { ALLOWED_DURATIONS, multiplierFor } from '../services/trading.js';
+import {
+  ALLOWED_DURATIONS,
+  multiplierFor,
+  toPublicRun,
+  toPublicTrade,
+  tradingEngine,
+  type RunRow,
+  type TradeRow,
+} from '../services/trading.js';
 import { exposureGuard } from '../services/exposure.js';
 import { solvency } from '../services/solvency.js';
 import { analyseTrade } from '../lib/stats.js';
@@ -14,6 +23,98 @@ import { testRig } from '../services/test-rig.js';
 
 export const marketRouter = Router();
 
+/**
+ * What this client missed — the endpoint that replaces the WebSocket.
+ *
+ * Vercel functions have no socket to attach a server to, so the push stream
+ * became a pull one. That costs almost nothing here because the prices are
+ * derived: a client says when it last heard from us and gets back exactly the
+ * ticks that happened since, with their real timestamps. Nothing is
+ * interpolated, resampled or invented — these are the same numbers the socket
+ * used to push, delivered in batches rather than one at a time.
+ *
+ * Settlement rides along. A position used to be closed by a timer that a
+ * function cannot hold, so the trigger is now "its owner asked", with the
+ * sweep in /api/internal/sweep covering anyone who closed the tab.
+ */
+marketRouter.get('/stream', async (req, res) => {
+  const symbol = pickSymbol(req.query.symbol);
+  if (!symbol) {
+    res.status(400).json({ error: 'UNKNOWN_MARKET', message: 'No such market.' });
+    return;
+  }
+  const now = Date.now();
+  const rawSince = Number(req.query.since);
+  // A client with no cursor, or one that has been away long enough that
+  // backfilling would be noise, gets the recent tail rather than nothing.
+  const since =
+    Number.isFinite(rawSince) && rawSince > 0 && now - rawSince < 120_000
+      ? rawSince
+      : now - 5_000;
+
+  const user = req.user ?? null;
+  const out: Record<string, unknown> = { now, symbol };
+
+  // Settle first, so a position that ended in the last second is already
+  // closed by the time this response describes the account.
+  if (user && req.query.settle === '1') {
+    try {
+      await tradingEngine.settleDue(user.id);
+    } catch (err) {
+      console.error('[stream] settlement sweep failed:', err);
+    }
+  }
+
+  out.ticks = await priceFeed.ticksBetween(symbol, since, now);
+
+  if (user) {
+    const { data: settled } = await db
+      .from('trades')
+      .select('*')
+      .eq('user_id', user.id)
+      .neq('status', 'OPEN')
+      .gt('settled_at', new Date(since).toISOString())
+      .order('settled_at', { ascending: true })
+      .limit(25);
+    const rows = (settled ?? []) as TradeRow[];
+    if (rows.length) out.trades = rows.map(toPublicTrade);
+
+    // trade_runs has no updated_at, so rather than ask what changed, send
+    // back the run that is still going (its leg count and running profit move
+    // as legs settle) plus anything that finished since the last poll. A run
+    // repeated unchanged costs the client nothing: it sets the same values.
+    const { data: runs } = await db
+      .from('trade_runs')
+      .select('*')
+      .eq('user_id', user.id)
+      .or('status.eq.RUNNING,finished_at.gt.' + new Date(since).toISOString())
+      .limit(5);
+    const runRows = (runs ?? []) as RunRow[];
+    if (runRows.length) out.runs = runRows.map(toPublicRun);
+
+    const { data: account } = await db
+      .from('users')
+      .select('demo_balance,real_balance')
+      .eq('id', user.id)
+      .maybeSingle();
+    if (account) {
+      const a = account as { demo_balance: string | number; real_balance: string | number };
+      out.balance = {
+        demoBalance: Number(a.demo_balance),
+        realBalance: Number(a.real_balance),
+      };
+    }
+
+    if (req.query.present === '1') {
+      const { data: online } = await db.rpc('fpesa_mark_present', { p_user: user.id });
+      out.online = Number(online ?? 0);
+    }
+  }
+
+  out.desk = exposureGuard.state();
+  res.json(out);
+});
+
 /** Resolves ?symbol=, falling back to the default instrument. */
 function pickSymbol(raw: unknown): string | null {
   if (raw === undefined || raw === null || raw === '') return SYMBOL;
@@ -23,9 +124,9 @@ function pickSymbol(raw: unknown): string | null {
 }
 
 /** Every tradeable market with its live headline numbers. */
-marketRouter.get('/instruments', (_req, res) => {
+marketRouter.get('/instruments', async (_req, res) => {
   res.json({
-    instruments: priceFeed.snapshot().map((i) => ({
+    instruments: (await priceFeed.snapshot()).map((i) => ({
       ...i,
       multipliers: Object.fromEntries(
         ALLOWED_DURATIONS.map((d) => [String(d), multiplierFor(d, i.symbol)])
@@ -35,7 +136,7 @@ marketRouter.get('/instruments', (_req, res) => {
   });
 });
 
-marketRouter.get('/quote', (req, res) => {
+marketRouter.get('/quote', async (req, res) => {
   const symbol = pickSymbol(req.query.symbol);
   if (!symbol) {
     res.status(400).json({ error: 'UNKNOWN_MARKET', message: 'No such market.' });
@@ -46,13 +147,13 @@ marketRouter.get('/quote', (req, res) => {
     symbol,
     name: instrument.name,
     precision: instrument.precision,
-    ...priceFeed.stats(symbol),
+    ...(await priceFeed.stats(symbol)),
     ts: Date.now(),
     feed: priceFeed.health(),
   });
 });
 
-marketRouter.get('/candles', (req, res) => {
+marketRouter.get('/candles', async (req, res) => {
   const symbol = pickSymbol(req.query.symbol);
   if (!symbol) {
     res.status(400).json({ error: 'UNKNOWN_MARKET', message: 'No such market.' });
@@ -70,7 +171,7 @@ marketRouter.get('/candles', (req, res) => {
     symbol,
     timeframe: tf,
     precision: getInstrument(symbol)!.precision,
-    candles: priceFeed.history(symbol, tf as Timeframe),
+    candles: await priceFeed.history(symbol, tf as Timeframe),
   });
 });
 
@@ -82,7 +183,7 @@ marketRouter.get('/candles', (req, res) => {
  * this series a direction would be a coin flip presented as advice to someone
  * about to stake real money against the spread.
  */
-marketRouter.get('/analyse', (req, res) => {
+marketRouter.get('/analyse', async (req, res) => {
   const stake = Number(req.query.stake);
   const durationSec = Number(req.query.durationSec);
   const symbol = pickSymbol(req.query.symbol);
@@ -104,10 +205,10 @@ marketRouter.get('/analyse', (req, res) => {
     return;
   }
 
-  const engine = priceFeed.engine(symbol);
+  const params = await priceFeed.params(symbol);
   // Fall back to the instrument's configured volatility when running against a
   // live feed, where volatility is a property of the market rather than ours.
-  const sigma = engine ? engine.params().sigma : getInstrument(symbol)!.sigma;
+  const sigma = params.sigma || getInstrument(symbol)!.sigma;
 
   res.json(
     analyseTrade({
@@ -129,22 +230,22 @@ marketRouter.get('/analyse', (req, res) => {
  * chance a position of this length is stopped out before expiry. The best
  * market is the one where that chance is lowest at this moment.
  */
-marketRouter.get('/scan', (req, res) => {
+marketRouter.get('/scan', async (req, res) => {
   const durationSec = Number(req.query.durationSec ?? 10);
   if (!(ALLOWED_DURATIONS as readonly number[]).includes(durationSec)) {
     res.status(400).json({ error: 'VALIDATION', message: 'Choose an offered duration.' });
     return;
   }
 
-  const rows = priceFeed
-    .scan(durationSec, (symbol) => multiplierFor(durationSec, symbol))
-    .sort((a, z) => {
+  const rows = (
+    await priceFeed.scan(durationSec, (symbol) => multiplierFor(durationSec, symbol))
+  ).sort((a, z) => {
       // Markets still gathering samples sort last rather than winning by
       // default on a null.
       if (a.stopOutOdds === null) return 1;
       if (z.stopOutOdds === null) return -1;
       return a.stopOutOdds - z.stopOutOdds;
-    });
+  });
 
   const ready = rows.filter((r) => r.stopOutOdds !== null);
   res.json({
@@ -171,15 +272,17 @@ marketRouter.get('/scan', (req, res) => {
  * minute, so one market genuinely is a calmer place to stand than another, but
  * nothing about that says which way the next tick falls.
  */
-marketRouter.get('/conditions', (_req, res) => {
+marketRouter.get('/conditions', async (_req, res) => {
   const durations = [...ALLOWED_DURATIONS];
 
   // One scan per duration, not one per cell — the volatility figures inside a
   // scan are the same for every duration, only the barrier moves.
-  const byDuration = durations.map((durationSec) => ({
-    durationSec,
-    rows: priceFeed.scan(durationSec, (symbol) => multiplierFor(durationSec, symbol)),
-  }));
+  const byDuration = await Promise.all(
+    durations.map(async (durationSec) => ({
+      durationSec,
+      rows: await priceFeed.scan(durationSec, (symbol) => multiplierFor(durationSec, symbol)),
+    }))
+  );
 
   const shortest = byDuration[0]!;
   const markets = shortest.rows.map((base) => {

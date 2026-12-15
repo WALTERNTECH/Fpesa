@@ -3,7 +3,6 @@ import { env } from './env.js';
 import { buildApp } from './app.js';
 import { hub } from './realtime/hub.js';
 import { publishDigitPrecision } from './services/digits.js';
-import { startDigitScan } from './services/digit-scan.js';
 import { testRig } from './services/test-rig.js';
 import { priceFeed } from './services/prices.js';
 import { tradingEngine } from './services/trading.js';
@@ -47,7 +46,8 @@ async function main(): Promise<void> {
     // prices production actually sent, not on a re-derivation of them.
     shadowFeed.start();
   } else if (!isAdmin) {
-    await priceFeed.start();
+    // Nothing to start: the price is derived from the epoch row on demand.
+    // The first request for any market opens its epoch.
     hub.attach(server);
     await tradingEngine.start();
     primeNews();
@@ -64,7 +64,7 @@ async function main(): Promise<void> {
     // in step with the instrument config on every deploy.
     await publishDigitPrecision();
     // Records closing digits so Fpesa Auto measures real ticks.
-    startDigitScan();
+    // The digit scan reads the price path directly; nothing to start.
     // Says loudly if outcomes are being decided by the server rather than the
     // market. Prints nothing at all when it is off, which is the normal case.
     testRig.announce();
@@ -87,7 +87,8 @@ async function main(): Promise<void> {
     // Publish the running epochs' seeds first. They are owed to anyone who
     // traded in them, and a restart used to strand one per instrument as
     // committed-but-never-revealed.
-    if (!isAdmin && !isSandbox) priceFeed.closeForShutdown();
+    // Epoch seeds live in the database now, so a shutdown no longer strands
+    // one per instrument as committed-but-never-revealed. Nothing to publish.
     if (isSandbox) {
       sandboxBook.stop();
       shadowFeed.stop();
@@ -95,7 +96,7 @@ async function main(): Promise<void> {
     tradingEngine.stop();
     exposureGuard.stop();
     paymentConfig.stop();
-    priceFeed.stop();
+
     hub.stop();
     server.close(() => process.exit(0));
     setTimeout(() => process.exit(0), 8000).unref();

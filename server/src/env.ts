@@ -57,6 +57,12 @@ export const env = {
    */
   credentialsKey: str('CREDENTIALS_KEY'),
   /**
+   * Shared secret the scheduled sweep must present. Vercel sends it as a
+   * bearer token on cron requests. Unset means scheduled work is refused
+   * rather than left open.
+   */
+  cronSecret: str('CRON_SECRET'),
+  /**
    * Secret path segment on the callback URL.
    *
    * Now normally generated and held with the rest of the payment configuration,

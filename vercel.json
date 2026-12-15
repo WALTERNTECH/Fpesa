@@ -1,11 +1,14 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
-  "buildCommand": "npm run build:console",
-  "outputDirectory": "client-admin/dist",
+  "buildCommand": "npm run build:vercel",
+  "outputDirectory": "public",
   "functions": {
     "api/[...path].mjs": {
       "maxDuration": 30,
       "memory": 1024
     }
-  }
+  },
+  "crons": [
+    { "path": "/api/cron/sweep", "schedule": "* * * * *" }
+  ]
 }

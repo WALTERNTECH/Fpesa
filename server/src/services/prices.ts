@@ -1,12 +1,19 @@
+import { db } from '../lib/db.js';
 import { env } from '../env.js';
-import { SyntheticEngine, type ChainReporter, type SyntheticEngine as Engine } from './synthetic.js';
-import { chainHashOf, loadHeads, recordEpoch, revealEpoch, type ChainHead } from './fairness-chain.js';
+import {
+  currentEpoch,
+  epochCovering,
+  pathOf,
+  priceAtTick,
+  publicView,
+  ticksElapsed,
+  type LiveEpoch,
+} from './epoch-store.js';
 import {
   DEFAULT_SYMBOL,
   INSTRUMENTS,
   getInstrument,
   instrumentOr,
-  type Instrument,
 } from './instruments.js';
 
 export type Tick = { symbol: string; price: number; ts: number };
@@ -21,515 +28,120 @@ const TF_SECONDS: Record<Timeframe, number> = {
   '1s': 1, '5s': 5, '15s': 15, '1m': 60, '5m': 300,
 };
 
-const TICK_MS = 250;          // 4 ticks/second — smooth without flooding clients
-const MAX_BARS = 600;         // per timeframe, per instrument, kept in memory
-const UPSTREAM_POLL_MS = 15_000;
-
-/** Pull-to-anchor strength per tick, live mode only. */
-const THETA = 0.02;
-/** Fractional gap at which a live correction snaps rather than glides. */
-const SNAP_THRESHOLD = 0.005;
-
-/** Box-Muller: one standard normal sample. */
-function gaussian(): number {
-  let u = 0, v = 0;
-  while (u === 0) u = Math.random();
-  while (v === 0) v = Math.random();
-  return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * v);
-}
-
-function roundTo(n: number, precision: number): number {
-  const f = Math.pow(10, precision);
-  return Math.round(n * f) / f;
-}
-
-/**
- * One instrument's live state: its engine, its price, its bars.
- *
- * Each instrument runs its own seed chain, so the commitment published for one
- * says nothing about any other. Sharing a seed across five markets would make
- * them five views of the same random numbers, which is both less useful and a
- * weaker fairness claim than it appears.
- */
-/** Ticks of log-returns kept for the realised-volatility measure (~60s). */
+const TICK_MS = 250;
+const MAX_BARS = 600;
+/** Ticks of log-returns the realised-volatility measure looks back over (~60s). */
 const VOL_WINDOW = 240;
 
 /**
- * Wires one symbol's engine to the durable chain.
+ * The price feed, derived rather than accumulated.
  *
- * The previous chain hash is held here and advanced on each announcement, so
- * the engine itself stays free of any knowledge of storage — it reports what it
- * did, and this decides how that is linked and recorded.
+ * There is no tick timer here and nothing to start. Every answer is computed
+ * from the epoch row that was running at the moment being asked about, which
+ * is what lets this serve a market from a function that exists only for the
+ * length of one request.
+ *
+ * It also fixed something the ticking engine got wrong by construction: a
+ * position now settles at the price its expiry actually fell on, not at
+ * whatever the price happened to be when a timer got round to firing.
  */
-function buildReporter(symbol: string, startHash: string | null): ChainReporter {
-  let prevChainHash = startHash;
-  return {
-    announce: (c, precision) => {
-      const commitment = { symbol, ...c };
-      const chainHash = chainHashOf(prevChainHash, commitment);
-      const linkedFrom = prevChainHash;
-      // Advanced immediately so the next epoch links correctly even while this
-      // write is still in flight.
-      prevChainHash = chainHash;
-      void recordEpoch(commitment, linkedFrom, chainHash, precision);
-    },
-    reveal: (epoch, seed, endedAt) => {
-      void revealEpoch(symbol, epoch, seed, endedAt);
-    },
-  };
+
+// ------------------------------------------------------------- path caching
+/**
+ * A replayed epoch never changes, so a warm instance should replay each one
+ * once. Bounded because an instance can live for hours and the chart walks
+ * backwards through epochs.
+ */
+const MAX_CACHED_PATHS = 48;
+const paths = new Map<string, number[]>();
+
+function fullPath(e: LiveEpoch): number[] {
+  const key = e.symbol + ':' + e.epoch;
+  const hit = paths.get(key);
+  if (hit) return hit;
+  const built = pathOf(e, Math.floor(e.epochMs / e.tickMs));
+  paths.set(key, built);
+  if (paths.size > MAX_CACHED_PATHS) {
+    const oldest = paths.keys().next().value;
+    if (oldest !== undefined) paths.delete(oldest);
+  }
+  return built;
 }
 
-class InstrumentFeed {
-  price: number;
-  dayOpen: number;
-  /** Rolling log-returns, newest last. */
-  private returns: number[] = [];
-  private candles = new Map<Timeframe, Candle[]>();
-  private engine: Engine | null = null;
-  /** Live mode only. */
-  private anchor = 0;
-  private anchored = false;
-
-  constructor(
-    readonly instrument: Instrument,
-    synthetic: boolean,
-    /** Where this symbol's published chain left off, if it has one. */
-    head?: ChainHead
-  ) {
-    this.price = instrument.basePrice;
-    this.dayOpen = instrument.basePrice;
-    if (synthetic) {
-      this.engine = new SyntheticEngine(
-        TICK_MS,
-        env.synth.epochMs,
-        instrument.sigma,
-        env.synth.drift,
-        instrument.basePrice,
-        instrument.precision,
-        {
-          // Continue the numbering rather than restarting at 1. A restart used
-          // to orphan every epoch before it.
-          startEpoch: head?.epoch ?? 0,
-          reporter: buildReporter(instrument.symbol, head?.chainHash ?? null),
-        }
-      );
-      this.price = this.engine.current();
-      this.dayOpen = this.price;
-      this.anchored = true;
-    }
-    this.seedHistory();
-  }
-
-  syntheticEngine(): Engine | null {
-    return this.engine;
-  }
-
-  isAnchored(): boolean {
-    return this.anchored;
-  }
-
-  /** Live mode: apply an upstream quote. */
-  applyUpstream(p: number): void {
-    this.anchor = p;
-    const gap = Math.abs(p - this.price) / p;
-    // Gliding across a large gap manufactures a one-way trend that lasts many
-    // expiries — every Buy wins while it closes. One discontinuity is honest;
-    // a rideable ramp is not.
-    if (!this.anchored || gap > SNAP_THRESHOLD) {
-      this.price = p;
-      if (!this.anchored) this.dayOpen = p;
-      this.seedHistory();
-    }
-    this.anchored = true;
-  }
-
-  setDayOpen(p: number): void {
-    this.dayOpen = p;
-  }
-
-  /** Advances one tick and returns the new price. */
-  advance(): number {
-    const previous = this.price;
-    const next = this.step();
-    if (previous > 0 && next > 0) {
-      this.returns.push(Math.log(next / previous));
-      if (this.returns.length > VOL_WINDOW) this.returns.shift();
-    }
-    return next;
-  }
-
-  private step(): number {
-    if (this.engine) {
-      this.price = this.engine.next();
-      return this.price;
-    }
-    const dt = TICK_MS / 1000;
-    const diffusion = this.price * this.instrument.sigma * Math.sqrt(dt) * gaussian();
-    const reversion = (this.anchor - this.price) * THETA;
-    this.price = roundTo(Math.max(this.price + diffusion + reversion, 0.01), this.instrument.precision);
-    return this.price;
-  }
-
-  /**
-   * Fills the chart with plausible pre-boot bars so it is never empty.
-   *
-   * The path is mean-reverting rather than a free random walk: an unbounded
-   * walk over 600 bars drifts several percent from spot, which would render a
-   * large fabricated move on the chart and in the session-change figure.
-   */
-  private seedHistory(): void {
-    const now = Math.floor(Date.now() / 1000);
-    const { sigma, precision } = this.instrument;
-
-    for (const tf of TIMEFRAMES) {
-      const step = TF_SECONDS[tf];
-      const path: number[] = [];
-      let p = this.price;
-      for (let i = 0; i < MAX_BARS; i++) {
-        const shock = this.price * sigma * Math.sqrt(step) * gaussian();
-        p = p + shock + (this.price - p) * 0.08;
-        path.push(p);
-      }
-      path[path.length - 1] = this.price;
-
-      const bars: Candle[] = [];
-      for (let i = 0; i < MAX_BARS; i++) {
-        const time = (Math.floor(now / step) - (MAX_BARS - 1 - i)) * step;
-        const close = path[i]!;
-        const open = i === 0 ? close : path[i - 1]!;
-        const wick = Math.abs(this.price * sigma * Math.sqrt(step) * gaussian()) * 0.8;
-        bars.push({
-          time,
-          open: roundTo(open, precision),
-          high: roundTo(Math.max(open, close) + wick, precision),
-          low: roundTo(Math.min(open, close) - wick, precision),
-          close: roundTo(close, precision),
-        });
-      }
-      this.candles.set(tf, bars);
-    }
-  }
-
-  applyToCandles(price: number, ts: number): void {
-    const sec = Math.floor(ts / 1000);
-    for (const tf of TIMEFRAMES) {
-      const step = TF_SECONDS[tf];
-      const bucket = Math.floor(sec / step) * step;
-      const bars = this.candles.get(tf);
-      if (!bars) continue;
-      const last = bars[bars.length - 1];
-
-      if (last && last.time === bucket) {
-        last.close = price;
-        if (price > last.high) last.high = price;
-        if (price < last.low) last.low = price;
-      } else {
-        bars.push({
-          time: bucket,
-          open: last ? last.close : price,
-          high: price,
-          low: price,
-          close: price,
-        });
-        if (bars.length > MAX_BARS) bars.shift();
-      }
-    }
-  }
-
-  /**
-   * Volatility actually observed over the last minute, as a fraction of price
-   * per sqrt(second) — the same units as the instrument's configured sigma, so
-   * the two are directly comparable.
-   *
-   * Returns null until there are enough samples to mean anything. A number
-   * computed from four ticks is noise wearing a decimal point.
-   */
-  realisedSigma(): number | null {
-    const n = this.returns.length;
-    if (n < 60) return null;
-    const mean = this.returns.reduce((s, r) => s + r, 0) / n;
-    const variance = this.returns.reduce((s, r) => s + (r - mean) * (r - mean), 0) / (n - 1);
-    const perTick = Math.sqrt(variance);
-    return perTick / Math.sqrt(TICK_MS / 1000);
-  }
-
-  samples(): number {
-    return this.returns.length;
-  }
-
-  history(tf: Timeframe): Candle[] {
-    return this.candles.get(tf) ?? [];
-  }
-
-  stats(): { price: number; change: number; changePct: number; dayOpen: number } {
-    const change = this.price - this.dayOpen;
-    const p = this.instrument.precision;
-    return {
-      price: this.price,
-      change: roundTo(change, p),
-      changePct: this.dayOpen ? Math.round((change / this.dayOpen) * 10000) / 100 : 0,
-      dayOpen: roundTo(this.dayOpen, p),
-    };
-  }
+/**
+ * The price at a wall-clock instant inside an epoch.
+ *
+ * Deliberately reads from the full replayed path rather than replaying up to
+ * the instant: one array per epoch is cheaper than one replay per question,
+ * and both produce the same numbers because the generator is a pure function
+ * of the tick index.
+ */
+function priceAtMoment(e: LiveEpoch, at: number): number {
+  const n = ticksElapsed(e, at);
+  if (n <= 0) return e.startPrice;
+  const path = fullPath(e);
+  return path[n - 1] ?? e.startPrice;
 }
 
-type Listener = (tick: Tick) => void;
+// ------------------------------------------------------------------ day open
+const dayOpens = new Map<string, { day: number; price: number }>();
 
-class PriceFeed {
-  private feeds = new Map<string, InstrumentFeed>();
-  private listeners = new Set<Listener>();
-  private tickTimer: NodeJS.Timeout | null = null;
-  private pollTimer: NodeJS.Timeout | null = null;
-  private upstreamSource = 'none';
-  private lastUpstreamAt = 0;
+function utcDayStart(at: number): number {
+  const d = new Date(at);
+  return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate());
+}
 
-  async start(): Promise<void> {
-    const synthetic = env.priceMode === 'synthetic';
+/**
+ * Where this market opened today, for the session-change figure.
+ *
+ * Read from the first epoch of the UTC day rather than from whenever the
+ * process happened to boot. The old engine used its own start price, so the
+ * "change today" a trader saw reset itself on every deploy.
+ */
+async function dayOpenOf(symbol: string, fallback: number): Promise<number> {
+  const day = utcDayStart(Date.now());
+  const hit = dayOpens.get(symbol);
+  if (hit && hit.day === day) return hit.price;
 
-    /**
-     * The five-instrument family is a property of the synthetic engine. In
-     * live mode there is exactly one instrument, because there is exactly one
-     * upstream quote to drive it — inventing four more and calling them
-     * markets would be dressing up a simulation as a feed.
-     */
-    const list = synthetic ? INSTRUMENTS : INSTRUMENTS.filter((i) => i.symbol === SYMBOL);
-    // Read where every chain left off before any engine starts, so each one
-    // resumes its own numbering instead of beginning again at 1.
-    const heads = synthetic ? await loadHeads() : new Map<string, ChainHead>();
-    for (const instrument of list) {
-      this.feeds.set(
-        instrument.symbol,
-        new InstrumentFeed(instrument, synthetic, heads.get(instrument.symbol))
-      );
-    }
-    if (synthetic && heads.size) {
-      console.log(
-        '[fairness] resumed ' + heads.size + ' chain(s): ' +
-        [...heads.entries()].map(([s2, h]) => s2 + '@' + h.epoch).join(' ')
-      );
-    }
+  const { data, error } = await db
+    .from('fairness_epochs')
+    .select('start_price')
+    .eq('symbol', symbol)
+    .gte('started_at', new Date(day).toISOString())
+    .order('epoch', { ascending: true })
+    .limit(1)
+    .maybeSingle();
 
-    if (!synthetic) {
-      const feed = this.feeds.get(SYMBOL)!;
-      // Retry before falling back. Starting on the fallback and correcting
-      // later is the worst case for settlement, so it is worth a few seconds.
-      let seed: number | null = null;
-      for (let attempt = 0; attempt < 3 && seed === null; attempt++) {
-        if (attempt > 0) await new Promise((r) => setTimeout(r, 1500));
-        seed = await this.fetchUpstream();
-      }
-      if (seed !== null) feed.applyUpstream(seed);
-      const prev = await this.fetchPreviousClose();
-      if (prev !== null) feed.setDayOpen(prev);
+  const price = !error && data
+    ? Number((data as { start_price: number | string }).start_price)
+    : fallback;
+  dayOpens.set(symbol, { day, price });
+  return price;
+}
 
-      if (env.priceMode === 'live') {
-        this.pollTimer = setInterval(() => void this.poll(), UPSTREAM_POLL_MS);
-      }
-    } else {
-      this.upstreamSource = 'synthetic';
-    }
-
-    this.tickTimer = setInterval(() => this.tick(), TICK_MS);
-    console.log(
-      '[prices] ' + this.feeds.size + ' instrument(s) started (mode=' + env.priceMode + '): ' +
-      [...this.feeds.values()]
-        .map((f) => f.instrument.symbol + '@' + f.price.toFixed(f.instrument.precision))
-        .join(', ')
-    );
-  }
-
+// ----------------------------------------------------------------- the feed
+class DerivedFeed {
   /**
-   * Reveals every instrument's running seed because the process is stopping.
-   *
-   * Called from the shutdown handler before anything tears down, so a planned
-   * restart leaves no epoch committed but never revealed.
+   * Synthetic is the only mode a function can serve. A live upstream needs
+   * something polling it between requests, and there is nothing between
+   * requests here. Reported rather than silently substituted: quietly serving
+   * a synthetic index to someone who configured a real one would be the worst
+   * possible way to handle this.
    */
-  closeForShutdown(): void {
-    for (const feed of this.feeds.values()) feed.syntheticEngine()?.closeForShutdown();
-  }
-
-  stop(): void {
-    if (this.tickTimer) clearInterval(this.tickTimer);
-    if (this.pollTimer) clearInterval(this.pollTimer);
-  }
-
-  // ------------------------------------------------------------ tick engine
-  private tick(): void {
-    const ts = Date.now();
-    for (const feed of this.feeds.values()) {
-      const price = feed.advance();
-      feed.applyToCandles(price, ts);
-      const t: Tick = { symbol: feed.instrument.symbol, price, ts };
-      for (const fn of this.listeners) {
-        try {
-          fn(t);
-        } catch {
-          // A misbehaving subscriber must never stall the feed.
-        }
-      }
-    }
-  }
-
-  // -------------------------------------------------------------- upstream
-  private async poll(): Promise<void> {
-    const p = await this.fetchUpstream();
-    if (p === null || !Number.isFinite(p) || p <= 0) return;
-    this.lastUpstreamAt = Date.now();
-    this.feeds.get(SYMBOL)?.applyUpstream(p);
-  }
-
-  private async fetchUpstream(): Promise<number | null> {
-    if (env.priceMode !== 'live') return null;
-
-    if (env.twelveDataKey) {
-      const p = await this.tryFetch(
-        'https://api.twelvedata.com/price?symbol=XAU/USD&apikey=' + env.twelveDataKey,
-        (j) => Number((j as { price?: string }).price)
-      );
-      if (p !== null) { this.upstreamSource = 'twelvedata'; return p; }
-    }
-    const p = await this.tryFetch(
-      'https://api.gold-api.com/price/XAU',
-      (j) => Number((j as { price?: number }).price)
-    );
-    if (p !== null) { this.upstreamSource = 'gold-api'; return p; }
-    return null;
-  }
-
-  private async fetchPreviousClose(): Promise<number | null> {
-    if (env.priceMode !== 'live' || !env.twelveDataKey) return null;
-    return this.tryFetch(
-      'https://api.twelvedata.com/quote?symbol=XAU/USD&apikey=' + env.twelveDataKey,
-      (j) => Number((j as { previous_close?: string }).previous_close)
-    );
-  }
-
-  private async tryFetch(url: string, pick: (j: unknown) => number): Promise<number | null> {
-    try {
-      const ctrl = new AbortController();
-      const t = setTimeout(() => ctrl.abort(), 6000);
-      const res = await fetch(url, { signal: ctrl.signal });
-      clearTimeout(t);
-      if (!res.ok) return null;
-      const value = pick(await res.json());
-      return Number.isFinite(value) && value > 0 ? value : null;
-    } catch {
-      return null;
-    }
-  }
-
-  // ------------------------------------------------------------------- api
-  subscribe(fn: Listener): () => void {
-    this.listeners.add(fn);
-    return () => {
-      this.listeners.delete(fn);
-    };
-  }
-
-  /** True once every instrument has a price behind it. Trading gates on this. */
-  isReady(): boolean {
-    if (this.feeds.size === 0) return false;
-    if (env.priceMode !== 'live') return true;
-    return this.feeds.get(SYMBOL)?.isAnchored() ?? false;
+  private syntheticOnly(): boolean {
+    return env.priceMode === 'synthetic';
   }
 
   has(symbol: string): boolean {
-    return this.feeds.has(symbol);
+    return this.syntheticOnly() && INSTRUMENTS.some((i) => i.symbol === symbol);
   }
 
   tradeableSymbols(): string[] {
-    return [...this.feeds.keys()];
+    return this.syntheticOnly() ? INSTRUMENTS.map((i) => i.symbol) : [];
   }
 
-  /** The synthetic engine for one instrument, when one is running. */
-  engine(symbol: string = SYMBOL): Engine | null {
-    return this.feeds.get(symbol)?.syntheticEngine() ?? null;
-  }
-
-  current(symbol: string = SYMBOL): Tick {
-    const feed = this.feeds.get(symbol);
-    return {
-      symbol,
-      price: feed ? feed.price : 0,
-      ts: Date.now(),
-    };
-  }
-
-  history(symbol: string, tf: Timeframe): Candle[] {
-    return this.feeds.get(symbol)?.history(tf) ?? [];
-  }
-
-  stats(symbol: string = SYMBOL): { price: number; change: number; changePct: number; dayOpen: number } {
-    return (
-      this.feeds.get(symbol)?.stats() ?? { price: 0, change: 0, changePct: 0, dayOpen: 0 }
-    );
-  }
-
-  /** Every instrument's headline numbers, for the market switcher. */
-  snapshot(): Array<{
-    symbol: string;
-    name: string;
-    volatility: number;
-    precision: number;
-    price: number;
-    change: number;
-    changePct: number;
-    dayOpen: number;
-  }> {
-    return [...this.feeds.values()].map((f) => ({
-      symbol: f.instrument.symbol,
-      name: f.instrument.name,
-      volatility: f.instrument.volatility,
-      precision: f.instrument.precision,
-      ...f.stats(),
-    }));
-  }
-
-  /**
-   * What each market is doing right now, measured rather than assumed.
-   *
-   * For every instrument this reports the volatility observed over the last
-   * minute and, from it, the probability that a position of the given duration
-   * is stopped out before it expires. The barrier sits 1/multiplier away, and
-   * for a driftless walk the chance of touching a one-sided barrier within time
-   * T is 2(1 - phi(b / (sigma sqrt(T)))).
-   *
-   * That number is the whole point. Every instrument is *designed* to put the
-   * stop-out the same distance away, but realised volatility wanders around the
-   * design figure minute to minute, so at any given moment one market really is
-   * a safer place to put this ticket than another. Nothing here predicts
-   * direction, because nothing can: the series is driftless and each tick is an
-   * independent draw. It picks where to stand, not which way to face.
-   */
-  scan(durationSec: number, multiplierFor: (symbol: string) => number): Array<{
-    symbol: string;
-    name: string;
-    volatility: number;
-    designSigma: number;
-    realisedSigma: number | null;
-    relative: number | null;
-    stopOutOdds: number | null;
-    samples: number;
-  }> {
-    return [...this.feeds.values()].map((f) => {
-      const design = f.instrument.sigma;
-      const realised = f.realisedSigma();
-      const multiplier = multiplierFor(f.instrument.symbol);
-      const barrier = 1 / multiplier;
-      const sigma = realised ?? design;
-      const travel = sigma * Math.sqrt(durationSec);
-      const odds = travel > 0 ? 2 * (1 - normalCdf(barrier / travel)) : 0;
-      return {
-        symbol: f.instrument.symbol,
-        name: f.instrument.name,
-        volatility: f.instrument.volatility,
-        designSigma: design,
-        realisedSigma: realised,
-        relative: realised === null ? null : realised / design,
-        stopOutOdds: realised === null ? null : Math.max(0, Math.min(1, odds)),
-        samples: f.samples(),
-      };
-    });
+  isReady(): boolean {
+    return this.syntheticOnly();
   }
 
   precisionFor(symbol: string): number {
@@ -538,12 +150,344 @@ class PriceFeed {
 
   health(): { source: string; anchored: boolean; lastUpstreamAt: number; mode: string } {
     return {
-      source: this.upstreamSource,
+      source: this.syntheticOnly() ? 'derived' : 'unsupported',
       anchored: this.isReady(),
-      lastUpstreamAt: this.lastUpstreamAt,
+      lastUpstreamAt: 0,
       mode: env.priceMode,
     };
   }
+
+  /** The price right now. */
+  async current(symbol: string = SYMBOL): Promise<Tick> {
+    const now = Date.now();
+    const e = await currentEpoch(symbol);
+    return { symbol, price: e ? priceAtMoment(e, now) : 0, ts: now };
+  }
+
+  /**
+   * The price at a past instant — the one settlement must use.
+   *
+   * Returns null when nothing was serving this market at that moment. A
+   * settlement that invented a price for a gap would be making up the number
+   * that decides whether someone won.
+   */
+  async priceAt(symbol: string, ts: number): Promise<number | null> {
+    if (ts > Date.now()) return null;
+    const e = await epochCovering(symbol, ts);
+    return e ? priceAtMoment(e, ts) : null;
+  }
+
+  /**
+   * Every price this market printed between two instants, oldest first.
+   *
+   * This is what replaces the push stream: a client asks what it missed and
+   * gets exactly the ticks it missed, with their real timestamps. Nothing is
+   * interpolated or resampled — these are the same numbers the socket used to
+   * push, delivered in batches instead of one at a time.
+   */
+  async ticksBetween(symbol: string, after: number, until = Date.now()): Promise<Tick[]> {
+    const e = await currentEpoch(symbol);
+    if (!e) return [];
+    const out: Tick[] = [];
+
+    // Only the running epoch is walked. A client that has been away longer
+    // than one epoch does not want five minutes of backfill at 4 a second; it
+    // wants the current price, which the last entry here is.
+    const from = Math.max(after, e.startedAt - 1);
+    const firstTick = Math.max(1, ticksElapsed(e, from) + 1);
+    const lastTick = ticksElapsed(e, until);
+    if (lastTick < firstTick) return out;
+
+    const path = fullPath(e);
+    const start = Math.max(firstTick, lastTick - MAX_BARS + 1);
+    for (let n = start; n <= lastTick; n++) {
+      const price = path[n - 1];
+      if (price === undefined) continue;
+      out.push({ symbol, price, ts: e.startedAt + n * e.tickMs });
+    }
+    return out;
+  }
+
+  /**
+   * The last `count` prices this market printed, newest last.
+   *
+   * Walks back through epochs until it has enough or runs out of market. Used
+   * by the digit scan, which needs a long tail of closing digits and used to
+   * get it by buffering ticks as they arrived — so it had nothing to say for
+   * the first eight minutes after every restart.
+   */
+  async recentPrices(symbol: string, count: number): Promise<number[]> {
+    const out: number[] = [];
+    const now = Date.now();
+    let at = now;
+    for (let guard = 0; guard < 8 && out.length < count; guard++) {
+      const e = await epochCovering(symbol, at) ?? (guard === 0 ? await currentEpoch(symbol) : null);
+      if (!e) break;
+      const upTo = ticksElapsed(e, Math.min(now, e.startedAt + e.epochMs - 1));
+      if (upTo > 0) {
+        const path = fullPath(e).slice(0, upTo);
+        out.unshift(...path.slice(Math.max(0, path.length - (count - out.length))));
+      }
+      at = e.startedAt - 1;
+    }
+    return out.slice(-count);
+  }
+
+  /**
+   * The path between two instants, for deciding whether a barrier was touched.
+   *
+   * The ticking engine checked barriers as prices arrived. Nothing arrives
+   * here, so the check happens the other way round: when a position is being
+   * settled, the stretch it was open for is replayed and examined. Same ticks,
+   * same comparisons, same answer — and it no longer depends on the server
+   * having been awake at the moment of the touch.
+   */
+  async pathBetween(symbol: string, from: number, to: number): Promise<Tick[]> {
+    const out: Tick[] = [];
+    let cursor = from;
+    // A position is at most 60 seconds, so this spans one epoch or two.
+    for (let guard = 0; guard < 4 && cursor < to; guard++) {
+      const e = await epochCovering(symbol, cursor);
+      if (!e) {
+        // A gap. Jump to whatever epoch comes next rather than fabricating.
+        const next = await epochCovering(symbol, cursor + 1000);
+        if (!next) return out;
+        cursor = next.startedAt;
+        continue;
+      }
+      const epochEnd = e.startedAt + e.epochMs;
+      const until = Math.min(to, epochEnd - 1);
+      const firstTick = Math.max(1, ticksElapsed(e, cursor) + 1);
+      const lastTick = ticksElapsed(e, until);
+      if (lastTick >= firstTick) {
+        const path = fullPath(e);
+        for (let n = firstTick; n <= lastTick; n++) {
+          const price = path[n - 1];
+          if (price === undefined) continue;
+          out.push({ symbol, price, ts: e.startedAt + n * e.tickMs });
+        }
+      }
+      cursor = epochEnd;
+    }
+    return out;
+  }
+
+  async stats(symbol: string = SYMBOL): Promise<{
+    price: number; change: number; changePct: number; dayOpen: number;
+  }> {
+    const e = await currentEpoch(symbol);
+    if (!e) return { price: 0, change: 0, changePct: 0, dayOpen: 0 };
+    const price = priceAtMoment(e, Date.now());
+    const dayOpen = await dayOpenOf(symbol, e.startPrice);
+    const p = e.precision;
+    const change = price - dayOpen;
+    return {
+      price,
+      change: roundTo(change, p),
+      changePct: dayOpen ? Math.round((change / dayOpen) * 10000) / 100 : 0,
+      dayOpen: roundTo(dayOpen, p),
+    };
+  }
+
+  async snapshot(): Promise<Array<{
+    symbol: string; name: string; volatility: number; precision: number;
+    price: number; change: number; changePct: number; dayOpen: number;
+  }>> {
+    const list = this.tradeableSymbols();
+    return Promise.all(
+      list.map(async (symbol) => {
+        const i = instrumentOr(symbol);
+        return {
+          symbol,
+          name: i.name,
+          volatility: i.volatility,
+          precision: i.precision,
+          ...(await this.stats(symbol)),
+        };
+      })
+    );
+  }
+
+  /**
+   * Chart bars, built from the prices this market actually printed.
+   *
+   * The old engine fabricated 600 bars of plausible-looking history at boot
+   * because it had none — a chart of invented prices sitting directly above a
+   * real one. These are derived from the epochs that actually ran, so a bar
+   * either happened or is absent.
+   *
+   * Coarse timeframes read epoch start prices straight from the chain instead
+   * of replaying, which is exact for 5m because an epoch *is* five minutes.
+   */
+  async history(symbol: string, tf: Timeframe): Promise<Candle[]> {
+    const e = await currentEpoch(symbol);
+    if (!e) return [];
+    const step = TF_SECONDS[tf];
+
+    if (step >= 300) return this.coarseHistory(symbol, step);
+
+    // How many epochs back it takes to fill the chart, within reason.
+    const perEpoch = e.epochMs / 1000 / step;
+    const want = Math.min(Math.ceil(MAX_BARS / Math.max(perEpoch, 1)), 12);
+    const epochs = await this.recentEpochs(symbol, want);
+    if (!epochs.length) return [];
+
+    const buckets = new Map<number, Candle>();
+    for (const epoch of epochs) {
+      const path = fullPath(epoch);
+      const ticks = Math.min(path.length, ticksElapsed(epoch, Date.now()));
+      for (let n = 1; n <= ticks; n++) {
+        const price = path[n - 1]!;
+        const sec = Math.floor((epoch.startedAt + n * epoch.tickMs) / 1000);
+        const time = Math.floor(sec / step) * step;
+        const bar = buckets.get(time);
+        if (!bar) {
+          buckets.set(time, { time, open: price, high: price, low: price, close: price });
+        } else {
+          bar.close = price;
+          if (price > bar.high) bar.high = price;
+          if (price < bar.low) bar.low = price;
+        }
+      }
+    }
+    return [...buckets.values()].sort((a, z) => a.time - z.time).slice(-MAX_BARS);
+  }
+
+  /** 5m bars straight from the chain: one epoch, one bar. */
+  private async coarseHistory(symbol: string, step: number): Promise<Candle[]> {
+    const { data, error } = await db
+      .from('fairness_epochs')
+      .select('start_price,started_at')
+      .eq('symbol', symbol)
+      .order('epoch', { ascending: false })
+      .limit(MAX_BARS);
+    if (error || !data) return [];
+    const rows = (data as Array<{ start_price: number | string; started_at: string }>)
+      .map((r) => ({ price: Number(r.start_price), ts: new Date(r.started_at).getTime() }))
+      .reverse();
+
+    const out: Candle[] = [];
+    for (let i = 0; i < rows.length; i++) {
+      const row = rows[i]!;
+      const close = rows[i + 1]?.price ?? row.price;
+      const open = row.price;
+      out.push({
+        time: Math.floor(row.ts / 1000 / step) * step,
+        open,
+        high: Math.max(open, close),
+        low: Math.min(open, close),
+        close,
+      });
+    }
+    return out;
+  }
+
+  private async recentEpochs(symbol: string, count: number): Promise<LiveEpoch[]> {
+    const now = Date.now();
+    const out: LiveEpoch[] = [];
+    const head = await currentEpoch(symbol);
+    if (!head) return out;
+    out.push(head);
+    let at = head.startedAt - 1;
+    for (let i = 1; i < count; i++) {
+      const e = await epochCovering(symbol, at);
+      if (!e) break;
+      out.unshift(e);
+      at = e.startedAt - 1;
+      if (now - at > 24 * 60 * 60 * 1000) break;
+    }
+    return out;
+  }
+
+  /**
+   * Volatility each market has actually shown over the last minute, and from
+   * it the chance a position of the given duration is stopped out before it
+   * expires.
+   *
+   * Measured from the replayed path rather than from a rolling buffer, so it
+   * is available immediately instead of after four minutes of warm-up — the
+   * old version returned null until it had seen 60 ticks, which on a process
+   * that restarted often meant most of the time.
+   */
+  async scan(
+    durationSec: number,
+    multiplierFor: (symbol: string) => number
+  ): Promise<Array<{
+    symbol: string; name: string; volatility: number; designSigma: number;
+    realisedSigma: number | null; relative: number | null;
+    stopOutOdds: number | null; samples: number;
+  }>> {
+    const now = Date.now();
+    return Promise.all(
+      this.tradeableSymbols().map(async (symbol) => {
+        const i = instrumentOr(symbol);
+        const e = await currentEpoch(symbol);
+        const design = i.sigma;
+        let realised: number | null = null;
+        let samples = 0;
+
+        if (e) {
+          const upTo = ticksElapsed(e, now);
+          const path = fullPath(e);
+          const from = Math.max(1, upTo - VOL_WINDOW);
+          const window = path.slice(from - 1, upTo);
+          samples = Math.max(0, window.length - 1);
+          if (samples >= 60) {
+            const returns: number[] = [];
+            for (let n = 1; n < window.length; n++) {
+              const a = window[n - 1]!;
+              const b = window[n]!;
+              if (a > 0 && b > 0) returns.push(Math.log(b / a));
+            }
+            const mean = returns.reduce((s, r) => s + r, 0) / returns.length;
+            const variance =
+              returns.reduce((s, r) => s + (r - mean) * (r - mean), 0) /
+              Math.max(returns.length - 1, 1);
+            realised = Math.sqrt(variance) / Math.sqrt(TICK_MS / 1000);
+          }
+        }
+
+        const barrier = 1 / multiplierFor(symbol);
+        const sigma = realised ?? design;
+        const travel = sigma * Math.sqrt(durationSec);
+        const odds = travel > 0 ? 2 * (1 - normalCdf(barrier / travel)) : 0;
+        return {
+          symbol,
+          name: i.name,
+          volatility: i.volatility,
+          designSigma: design,
+          realisedSigma: realised,
+          relative: realised === null ? null : realised / design,
+          stopOutOdds: realised === null ? null : Math.max(0, Math.min(1, odds)),
+          samples,
+        };
+      })
+    );
+  }
+
+  /** The open commitment for a market: hash now, seed once the epoch closes. */
+  async commitment(symbol: string = SYMBOL): Promise<ReturnType<typeof publicView> | null> {
+    const e = await currentEpoch(symbol);
+    return e ? publicView(e) : null;
+  }
+
+  async params(symbol: string = SYMBOL): Promise<{
+    tickMs: number; epochMs: number; sigma: number; drift: number;
+  }> {
+    const e = await currentEpoch(symbol);
+    const i = instrumentOr(symbol);
+    return {
+      tickMs: e?.tickMs ?? TICK_MS,
+      epochMs: e?.epochMs ?? env.synth.epochMs,
+      sigma: e?.sigma ?? i.sigma,
+      drift: e?.drift ?? env.synth.drift,
+    };
+  }
+}
+
+function roundTo(n: number, precision: number): number {
+  const f = Math.pow(10, precision);
+  return Math.round(n * f) / f;
 }
 
 /** Abramowitz-Stegun 7.1.26. Accurate to ~7.5e-8, far past what is needed. */
@@ -556,5 +500,5 @@ function normalCdf(z: number): number {
   return z > 0 ? 1 - prob : prob;
 }
 
-export const priceFeed = new PriceFeed();
+export const priceFeed = new DerivedFeed();
 export { getInstrument, INSTRUMENTS };

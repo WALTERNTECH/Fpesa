@@ -78,7 +78,7 @@ tradeRouter.post('/promo', requireAuth, async (req, res) => {
  * way the scaled ticket shows its stop-out and spread. Everything here is
  * computed from the instrument's published volatility — nothing reads ahead.
  */
-tradeRouter.get('/digital/quote', requireAuth, (req, res) => {
+tradeRouter.get('/digital/quote', requireAuth, async (req, res) => {
   if (!digitalsEnabled()) {
     res.status(503).json({ error: 'DIGITAL_OFF', message: 'That product is not available yet.' });
     return;
@@ -98,7 +98,7 @@ tradeRouter.get('/digital/quote', requireAuth, (req, res) => {
   // The digital's own edge, not the scaled product's: the quote has to state
   // the rate the position will actually be priced at when it is placed.
   const edge = digitalEdgeFor(req.user!.promoEdge);
-  const price = priceFeed.current(instrument.symbol).price;
+  const price = (await priceFeed.current(instrument.symbol)).price;
 
   res.json({
     symbol: instrument.symbol,
@@ -151,12 +151,12 @@ tradeRouter.get('/digits/quote', requireAuth, (req, res) => {
  * predict the next digit — see services/digit-scan.ts for why there is nothing
  * there to predict.
  */
-tradeRouter.get('/digits/scan', requireAuth, (_req, res) => {
+tradeRouter.get('/digits/scan', requireAuth, async (_req, res) => {
   if (!digitsEnabled()) {
     res.status(503).json({ error: 'DIGITS_OFF', message: 'That product is not available yet.' });
     return;
   }
-  res.json(scanMarkets());
+  res.json(await scanMarkets());
 });
 
 // A human cannot meaningfully place more than a couple of trades a second;

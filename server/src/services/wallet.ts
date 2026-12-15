@@ -582,8 +582,20 @@ const shouted = new Set<string>();
  * Where the provider can answer — IntaSend, or a collection on any provider —
  * nothing changes: it is reconciled and expired as before.
  */
-export function startReconciliation(): void {
-  const sweep = async (): Promise<void> => {
+/**
+ * One pass of the reconciliation sweep.
+ *
+ * Split out of startReconciliation so a scheduled request can run it. On a
+ * host with no process between requests there is no interval to hang it on,
+ * and this is the one piece of the platform that genuinely must keep running
+ * whether or not anybody is looking: it is what notices money that arrived
+ * without a callback, and money that left without one.
+ */
+export async function reconcileOnce(): Promise<void> {
+  await sweepPending();
+}
+
+async function sweepPending(): Promise<void> {
     const cutoff = new Date(Date.now() - 2 * 60 * 1000).toISOString();
     const { data } = await db
       .from('transactions')
@@ -631,8 +643,10 @@ export function startReconciliation(): void {
         );
       }
     }
-  };
+}
 
+export function startReconciliation(): void {
+  const sweep = sweepPending;
   setInterval(() => void sweep().catch((e) => console.error('[wallet] sweep:', e)), 60_000);
   void sweep().catch(() => undefined);
 

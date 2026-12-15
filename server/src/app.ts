@@ -20,6 +20,7 @@ import { fairnessRouter } from './routes/fairness.routes.js';
 import { adminRouter } from './routes/admin.routes.js';
 import { internalRouter } from './routes/internal.routes.js';
 import { sandboxRouter } from './routes/sandbox.routes.js';
+import { cronRouter } from './routes/cron.routes.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const isAdmin = env.appMode === 'admin';
@@ -105,6 +106,12 @@ export function buildApp(): express.Express {
           },
     });
   });
+
+  // Scheduled work: settlement for traders who closed the tab, epoch
+  // rotation, and the payment reconciliation sweep. Mounted in both real
+  // modes because one vercel.json configures both deployments — the console's
+  // copy answers and does nothing rather than returning a 404 every minute.
+  if (!isSandbox) app.use('/api/cron', cronRouter);
 
   // No accounts exist in the sandbox, so the real auth surface — registration,
   // login, password changes, all of it backed by a database it does not have —

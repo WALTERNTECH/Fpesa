@@ -32,8 +32,8 @@ fairnessRouter.get('/', async (req, res) => {
     res.status(400).json({ error: 'UNKNOWN_MARKET', message: 'No such market.' });
     return;
   }
-  const engine = priceFeed.engine(symbol);
-  if (!engine) {
+  const commitment = await priceFeed.commitment(symbol);
+  if (!commitment) {
     res.json({
       mode: env.priceMode,
       symbol,
@@ -46,7 +46,7 @@ fairnessRouter.get('/', async (req, res) => {
     return;
   }
 
-  const params = engine.params();
+  const params = await priceFeed.params(symbol);
   const chain = await readChain(symbol);
   res.json({
     mode: env.priceMode,
@@ -71,7 +71,7 @@ fairnessRouter.get('/', async (req, res) => {
       // and a tilt nobody can see is indistinguishable from a rigged feed.
       drift: params.drift,
     },
-    current: engine.commitment(),
+    current: commitment,
     // Served from the database rather than this process's memory. It used to
     // come from memory, which meant a restart reset the epoch counter to 1 and
     // orphaned every epoch before it — a discarded epoch and a deploy looked
@@ -110,7 +110,7 @@ fairnessRouter.get('/', async (req, res) => {
 });
 
 /** Operator view: the model behind the market, and its live state. */
-fairnessRouter.get('/engine', requireAuth, (req, res) => {
+fairnessRouter.get('/engine', requireAuth, async (req, res) => {
   if (!req.user!.isAdmin) {
     res.status(403).json({ error: 'FORBIDDEN', message: 'Admins only.' });
     return;
@@ -120,8 +120,10 @@ fairnessRouter.get('/engine', requireAuth, (req, res) => {
     res.status(400).json({ error: 'UNKNOWN_MARKET', message: 'No such market.' });
     return;
   }
-  const engine = priceFeed.engine(symbol);
-  const quote = priceFeed.stats(symbol);
+  const commitment = await priceFeed.commitment(symbol);
+  const params = await priceFeed.params(symbol);
+  const quote = await priceFeed.stats(symbol);
+  const chain = await readChain(symbol, 1000);
 
   res.json({
     mode: env.priceMode,
@@ -129,19 +131,19 @@ fairnessRouter.get('/engine', requireAuth, (req, res) => {
     name: getInstrument(symbol)?.name ?? env.symbolName,
     feed: priceFeed.health(),
     quote,
-    parameters: engine ? engine.params() : null,
-    current: engine ? engine.commitment() : null,
-    epochsRetained: engine ? engine.revealed(1000).length : 0,
+    parameters: commitment ? params : null,
+    current: commitment,
+    epochsRetained: chain.epochs.filter((e) => e.seed !== null).length,
     // Expected magnitude of a move over each tradeable duration, which is what
     // "how the market moves" actually means for a distribution: the operator
     // sets the shape, not any individual outcome.
-    expectedMove: engine
+    expectedMove: commitment
       ? Object.fromEntries(
           [5, 10, 15, 30, 60].map((d) => [
             d + 's',
             {
-              oneSigmaPct: Number((engine.params().sigma * Math.sqrt(d) * 100).toFixed(4)),
-              oneSigmaPrice: Number((quote.price * engine.params().sigma * Math.sqrt(d)).toFixed(2)),
+              oneSigmaPct: Number((params.sigma * Math.sqrt(d) * 100).toFixed(4)),
+              oneSigmaPrice: Number((quote.price * params.sigma * Math.sqrt(d)).toFixed(2)),
             },
           ])
         )

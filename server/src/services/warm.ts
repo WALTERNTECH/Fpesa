@@ -1,6 +1,7 @@
 import { settings } from './settings.js';
 import { usdKes } from './fx.js';
 import { exposureGuard } from './exposure.js';
+import { paymentConfig } from './payment-config.js';
 
 /**
  * Brings the cached-but-not-derivable values up to date for this instance.
@@ -12,6 +13,13 @@ import { exposureGuard } from './exposure.js';
  *   - the house edge, set in the console, which prices every trade
  *   - the USD/KES rate
  *   - the desk's daily payout ratio
+ *   - the M-Pesa credentials, saved in the console
+ *
+ * The payment credentials are the one where the default is actively harmful:
+ * an unloaded config looks exactly like an unconfigured one, so a live
+ * shortcode would have been reported as missing and every deposit refused,
+ * with the console insisting nothing had been saved while the row sat in the
+ * database.
  *
  * Without this they would each fall back to whatever the deploy was configured
  * with. That is the quiet kind of wrong: traders charged one spread while the
@@ -61,6 +69,7 @@ export async function warmCaches(): Promise<void> {
       settings.refresh(),
       usdKes(),
       exposureGuard.read(TTL_MS),
+      paymentConfig.refresh(),
     ]);
     // Only a completed pass counts as warm, so a timed-out one is retried by
     // the next request rather than being treated as done for thirty seconds.

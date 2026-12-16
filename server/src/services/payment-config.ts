@@ -108,6 +108,7 @@ class PaymentConfigStore {
   private current: PaymentConfig = { ...EMPTY };
   private timer: NodeJS.Timeout | null = null;
   private seeded = false;
+  private loaded = false;
 
   /** The live configuration. Synchronous on purpose — see the note above. */
   get(): PaymentConfig {
@@ -182,6 +183,7 @@ class PaymentConfigStore {
    */
   blocker(): string | null {
     const c = this.current;
+    if (!this.loaded) return 'the saved configuration could not be read from the database';
     if (c.unreadable) return 'the stored credentials cannot be read';
     const needed = this.missingForDeposits();
     if (needed.length) return 'still missing ' + needed.join(', ');
@@ -196,6 +198,19 @@ class PaymentConfigStore {
       ...this.missingForDeposits(),
       ...this.missingForPayouts().map((m) => m + ' (payouts only)'),
     ];
+  }
+
+  /**
+   * Whether the saved row has ever been read into this instance.
+   *
+   * An unread config is identical in memory to an unconfigured one, and the
+   * two deserve opposite responses: one means "finish setting this up", the
+   * other means "something is wrong, your credentials are fine". Telling an
+   * operator their live shortcode is missing is the worse of the two errors,
+   * so it is worth one boolean to never do it.
+   */
+  isLoaded(): boolean {
+    return this.loaded;
   }
 
   async refresh(): Promise<PaymentConfig> {
@@ -220,6 +235,8 @@ class PaymentConfigStore {
           await this.seedFromEnv();
           if (env.mpesa.consumerKey) return this.refresh();
         }
+        // No row is still a successful read: nothing is saved, and we know it.
+        this.loaded = true;
         return this.current;
       }
 
@@ -248,6 +265,7 @@ class PaymentConfigStore {
         );
       }
 
+      this.loaded = true;
       this.current = {
         provider: row.provider === 'intasend' ? 'intasend' : 'daraja',
         environment: row.environment === 'production' ? 'production' : 'sandbox',

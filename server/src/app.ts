@@ -118,14 +118,21 @@ export function buildApp(): express.Express {
       // Whether money can actually move, without naming a single credential.
       // "The site is up but nothing can be deposited" is the failure most worth
       // being able to see from outside.
+      // Health deliberately skips the warm pass, so it can still answer when
+      // the database cannot — which means it may not have read the saved
+      // credentials yet. Reporting the defaults as though they were the
+      // configuration would have this endpoint announce "sandbox" for a live
+      // production shortcode, so it says it does not know instead.
       payments: isSandbox
         ? { provider: 'none' }
-        : {
-            provider: paymentConfig.get().provider,
-            environment: paymentConfig.get().environment,
-            deposits: paymentConfig.canCollect(),
-            withdrawals: paymentConfig.canPayout(),
-          },
+        : paymentConfig.isLoaded()
+          ? {
+              provider: paymentConfig.get().provider,
+              environment: paymentConfig.get().environment,
+              deposits: paymentConfig.canCollect(),
+              withdrawals: paymentConfig.canPayout(),
+            }
+          : { configLoaded: false },
     });
   });
 

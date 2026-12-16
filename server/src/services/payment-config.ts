@@ -145,19 +145,57 @@ class PaymentConfigStore {
     );
   }
 
-  /** What is missing, in words an operator can act on. */
-  missing(): string[] {
+  /**
+   * What collections still need. Nothing about payouts appears here.
+   *
+   * Keeping the two apart matters more than it looks: a shortcode that can
+   * take deposits but not send payouts is a normal state to be in for weeks,
+   * and listing the payout credentials as "missing" next to a "nothing is
+   * live" headline reads as though they are what is stopping deposits.
+   */
+  missingForDeposits(): string[] {
     const c = this.current;
     const out: string[] = [];
     if (!c.shortcode) out.push('shortcode');
     if (!c.consumerKey) out.push('consumer key');
     if (!c.consumerSecret) out.push('consumer secret');
     if (!c.passkey) out.push('passkey');
-    if (!c.initiatorName) out.push('initiator name (payouts only)');
+    return out;
+  }
+
+  /** What payouts need on top of that. */
+  missingForPayouts(): string[] {
+    const c = this.current;
+    const out: string[] = [];
+    if (!c.initiatorName) out.push('initiator name');
     if (!c.securityCredential && !(c.initiatorPassword && c.certificate)) {
-      out.push('security credential, or initiator password with certificate (payouts only)');
+      out.push('security credential, or initiator password with certificate');
     }
     return out;
+  }
+
+  /**
+   * The single next thing to do, or null when deposits are already live.
+   * The switch counts: every credential can be in place and nothing happens
+   * until it is on, which is not a missing credential and should not be
+   * described as one.
+   */
+  blocker(): string | null {
+    const c = this.current;
+    if (c.unreadable) return 'the stored credentials cannot be read';
+    const needed = this.missingForDeposits();
+    if (needed.length) return 'still missing ' + needed.join(', ');
+    if (!c.enabled) return 'it is switched off';
+    return null;
+  }
+
+  /** Everything still outstanding, payouts marked as such. Kept for callers
+   * that want one list rather than the split. */
+  missing(): string[] {
+    return [
+      ...this.missingForDeposits(),
+      ...this.missingForPayouts().map((m) => m + ' (payouts only)'),
+    ];
   }
 
   async refresh(): Promise<PaymentConfig> {

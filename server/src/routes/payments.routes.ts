@@ -125,6 +125,9 @@ paymentsRouter.get('/', async (_req, res) => {
     deposits: paymentConfig.canCollect(),
     withdrawals: paymentConfig.canPayout(),
     missing: paymentConfig.missing(),
+    missingForDeposits: paymentConfig.missingForDeposits(),
+    missingForPayouts: paymentConfig.missingForPayouts(),
+    blocker: paymentConfig.blocker(),
     /** True when the stored secrets will not decrypt — needs re-entering. */
     unreadable: c.unreadable,
 
@@ -278,6 +281,9 @@ paymentsRouter.post('/', async (req, res) => {
     deposits: paymentConfig.canCollect(),
     withdrawals: paymentConfig.canPayout(),
     missing: paymentConfig.missing(),
+    missingForDeposits: paymentConfig.missingForDeposits(),
+    missingForPayouts: paymentConfig.missingForPayouts(),
+    blocker: paymentConfig.blocker(),
     enabled: c.enabled,
     callbackUrl: callbackUrl(),
   });

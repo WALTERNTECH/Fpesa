@@ -1696,6 +1696,9 @@ type PaymentsView = {
   deposits: boolean;
   withdrawals: boolean;
   missing: string[];
+  missingForDeposits?: string[];
+  missingForPayouts?: string[];
+  blocker?: string | null;
   unreadable: boolean;
   callbackUrl: string;
   callbackReady: boolean;
@@ -1808,7 +1811,8 @@ function PaymentsPanel(): JSX.Element {
     }
     setBusy('save'); setError(null); setNotice(null); setCheck(null);
     try {
-      const res = await call<{ deposits: boolean; withdrawals: boolean; missing: string[] }>(
+      const res = await call<{ deposits: boolean; withdrawals: boolean; missing: string[];
+        missingForPayouts?: string[]; blocker?: string | null }>(
         '/admin/payments',
         {
           reason: reason.trim(),
@@ -1825,10 +1829,17 @@ function PaymentsPanel(): JSX.Element {
           ...(enable === undefined ? {} : { enabled: enable }),
         }
       );
+      // Say the one thing to do next. The old message pasted the whole
+      // outstanding list after "nothing is live yet", so an operator whose
+      // deposits were fully configured and merely switched off was told the
+      // blockers were two payout credentials they did not need.
       setNotice(
         res.deposits
-          ? 'Saved. Deposits are live' + (res.withdrawals ? ' and withdrawals are configured.' : ', withdrawals are not yet configured.')
-          : 'Saved. Nothing is live yet — still missing: ' + (res.missing.join(', ') || 'switch it on.')
+          ? 'Saved. Deposits are live' +
+            (res.withdrawals
+              ? ' and withdrawals are configured.'
+              : '. Withdrawals also need ' + (res.missingForPayouts || []).join(' and ') + '.')
+          : 'Saved, but deposits are not live: ' + (res.blocker ?? 'it is switched off') + '.'
       );
       setReason('');
       clearSecrets();
@@ -1907,7 +1918,15 @@ function PaymentsPanel(): JSX.Element {
         {d.enabled && !d.deposits && (
           <div className="err">
             Switched on but incomplete, so every deposit is refused. Still missing:{' '}
-            <b>{d.missing.join(', ')}</b>.
+            <b>{(d.missingForDeposits ?? d.missing).join(', ')}</b>.
+          </div>
+        )}
+        {d.deposits && !d.withdrawals && (
+          <div className="warn">
+            Deposits are live. <b>Withdrawals are not</b> — they are authorised by an M-Pesa API
+            operator rather than the passkey, and still need{' '}
+            <b>{(d.missingForPayouts ?? []).join(' and ')}</b>. Traders can fund their accounts
+            and trade; payout requests are held until this is finished.
           </div>
         )}
         {d.environment === 'sandbox' && d.enabled && (

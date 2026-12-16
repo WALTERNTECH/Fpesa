@@ -231,7 +231,7 @@ td.down { color: var(--down); font-weight: 600; }
   font-weight: 600;
   color: var(--subtle);
 }
-.adjust input, .adjust select {
+.adjust input, .adjust select, .adjust textarea {
   min-height: 40px;
   padding: 0 11px;
   font: inherit;
@@ -452,3 +452,11 @@ h2 .close {
 /* The payment form is longer than the others and its secrets must not be
    legible over a shoulder in an office. */
 .adjust input[type='password'] { font-family: inherit; letter-spacing: 2px; }
+
+.adjust textarea {
+  padding: 10px 11px;
+  line-height: 1.45;
+  resize: vertical;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+}

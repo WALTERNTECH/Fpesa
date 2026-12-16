@@ -1791,6 +1791,10 @@ function PaymentsPanel(): JSX.Element {
       setShortcodeType(next.shortcodeType);
       setShortcode(next.shortcode);
       setInitiatorName(next.initiatorName);
+      // Once deposits are live, payouts are the only thing left to set up, so
+      // the fields for it should not be behind a button an operator has to
+      // know to look for.
+      if (next.deposits && !next.withdrawals) setShowPayout(true);
       setError(null);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not load the payment settings.');
@@ -2019,8 +2023,15 @@ function PaymentsPanel(): JSX.Element {
             for deposits — the callback address is sent with every prompt.
           </p>
 
-          <button className="btn ghost sm" onClick={() => setShowPayout(!showPayout)}>
-            {showPayout ? 'Hide payout settings' : 'Payout settings (withdrawals)'}
+          <button
+            className={'btn sm' + (d.deposits && !d.withdrawals ? '' : ' ghost')}
+            onClick={() => setShowPayout(!showPayout)}
+          >
+            {showPayout
+              ? 'Hide payout settings'
+              : d.deposits && !d.withdrawals
+                ? 'Set up withdrawals'
+                : 'Payout settings (withdrawals)'}
           </button>
 
           {showPayout && (
@@ -2054,10 +2065,16 @@ function PaymentsPanel(): JSX.Element {
                   Safaricom certificate {d.saved.certificate
                     ? <span className="pill">saved</span>
                     : <span className="pill warn-pill">not set</span>}
-                  <input
+                  {/* A textarea, not an input: a .cer is PEM across many
+                      lines, and a single-line field silently strips every
+                      newline on paste. The server repairs a flattened one
+                      anyway, but there is no reason to break it first. */}
+                  <textarea
+                    rows={4}
+                    spellCheck={false}
                     value={certificate}
                     onChange={(e) => setCertificate(e.target.value)}
-                    placeholder="paste the .cer contents, only if using the password"
+                    placeholder="paste the whole .cer file, only if using the password"
                   />
                 </label>
               </div>

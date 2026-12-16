@@ -373,6 +373,33 @@ function stkResult(code: string): ProviderStatus {
  * side cannot decrypt, which fails as "initiator information is invalid" and
  * sends people looking at the password.
  */
+/**
+ * Put a certificate back into the shape a parser will accept.
+ *
+ * A .cer file is PEM: a header line, base64 wrapped at 64 columns, a footer
+ * line. Pasting one into a single-line input strips every newline, and the
+ * result — header, body and footer run together — is not parseable, which
+ * surfaces much later as a withdrawal failing rather than as a bad paste.
+ *
+ * Rebuilding it is unambiguous: there is exactly one base64 run between the
+ * two markers, and re-wrapping it cannot change what it decodes to. Anything
+ * that is already well formed passes through untouched.
+ */
+export function normalisePem(input: string): string {
+  const text = input.trim();
+  if (!text.includes('BEGIN CERTIFICATE')) return text;
+  if (text.includes('\n') && /-----\s*$/m.test(text.split('\n')[0] ?? '')) return text;
+
+  const body = text
+    .replace(/-+BEGIN CERTIFICATE-+/g, '')
+    .replace(/-+END CERTIFICATE-+/g, '')
+    .replace(/[^A-Za-z0-9+/=]/g, '');
+  if (!body) return text;
+
+  const wrapped = body.match(/.{1,64}/g)?.join('\n') ?? body;
+  return '-----BEGIN CERTIFICATE-----\n' + wrapped + '\n-----END CERTIFICATE-----\n';
+}
+
 function securityCredential(): string {
   const c = paymentConfig.get();
   if (c.securityCredential) return c.securityCredential;
@@ -386,11 +413,17 @@ function securityCredential(): string {
     );
   }
   try {
-    const pem = c.certificate.includes('BEGIN CERTIFICATE')
-      ? createPublicKey(new X509Certificate(c.certificate).publicKey)
-      : createPublicKey(c.certificate);
+    const cert = normalisePem(c.certificate);
+    // X509Certificate.publicKey is already a public KeyObject. Passing it
+    // through createPublicKey throws "Invalid key object type public,
+    // expected private" — that overload derives a public key from a private
+    // one — so the certificate route could never have produced a credential,
+    // whatever was pasted. Only a bare public key needs converting.
+    const key = cert.includes('BEGIN CERTIFICATE')
+      ? new X509Certificate(cert).publicKey
+      : createPublicKey(cert);
     return publicEncrypt(
-      { key: pem, padding: constants.RSA_PKCS1_PADDING },
+      { key, padding: constants.RSA_PKCS1_PADDING },
       Buffer.from(c.initiatorPassword, 'utf8')
     ).toString('base64');
   } catch (err) {

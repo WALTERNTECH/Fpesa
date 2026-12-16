@@ -92,13 +92,20 @@ export function buildApp(): express.Express {
    * anything prices a trade from them.
    *
    * At most one refresh per instance per thirty seconds, so this is a no-op on
-   * all but a handful of requests. Health and the scheduler skip it: one must
-   * answer even when the database is unreachable, and the other does its own
-   * reading.
+   * all but a handful of requests.
+   *
+   * Health goes through it too. It is the endpoint someone checks to find out
+   * whether real money can move, and a cold instance answering "I have not
+   * read the configuration" is a worse answer than one that waits. The pass
+   * is bounded and never throws, so an unreachable database still gets a
+   * reply — just a slower one that honestly says it does not know.
+   *
+   * The scheduler skips it: it does its own reading, and it is the one caller
+   * that must not be delayed by a cache it is about to refresh anyway.
    */
   if (!isSandbox) {
     app.use('/api', (req, res, next) => {
-      if (req.path === '/health' || req.path.startsWith('/cron')) {
+      if (req.path.startsWith('/cron')) {
         next();
         return;
       }
@@ -118,11 +125,11 @@ export function buildApp(): express.Express {
       // Whether money can actually move, without naming a single credential.
       // "The site is up but nothing can be deposited" is the failure most worth
       // being able to see from outside.
-      // Health deliberately skips the warm pass, so it can still answer when
-      // the database cannot — which means it may not have read the saved
-      // credentials yet. Reporting the defaults as though they were the
+      // Reporting the in-memory defaults as though they were the saved
       // configuration would have this endpoint announce "sandbox" for a live
-      // production shortcode, so it says it does not know instead.
+      // production shortcode. It says it does not know instead — which, now
+      // that health warms like everything else, should only happen when the
+      // database is genuinely unreachable.
       payments: isSandbox
         ? { provider: 'none' }
         : paymentConfig.isLoaded()

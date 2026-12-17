@@ -333,13 +333,14 @@ async function liveExposure(price: number): Promise<{
  * it is audited like a balance adjustment and why the reason is mandatory.
  */
 adminRouter.get('/float', async (_req, res) => {
-  const [book, setting, history] = await Promise.all([
+  const [book, setting, history, payoutsLive] = await Promise.all([
     solvency.read(0),
     db.from('platform_settings').select('value, reason, updated_at, updated_by')
       .eq('key', 'operator_float').maybeSingle(),
     db.from('platform_settings_log')
       .select('id, old_value, new_value, reason, created_at, admin_id')
       .eq('key', 'operator_float').order('created_at', { ascending: false }).limit(20),
+    db.rpc('fpesa_payouts_live'),
   ]);
 
   const rows = (history.data ?? []) as Array<Record<string, unknown>>;
@@ -356,6 +357,8 @@ adminRouter.get('/float', async (_req, res) => {
     float: book.operatorFloat,
     book,
     maxLiveStake: solvency.maxLiveStake(book.headroom),
+    guardRelaxed: solvency.isRelaxed(),
+    payoutsLive: payoutsLive.data === true,
     positionShare: env.maxPositionShare,
     maxProfitMultiple: env.maxProfitMultiple,
     /** True once it has been set here rather than inherited from the deploy. */
@@ -425,6 +428,71 @@ adminRouter.post('/float', async (req, res) => {
     ok: true,
     previous: result.previous,
     float: result.value,
+    book,
+    maxLiveStake: solvency.maxLiveStake(book.headroom),
+  });
+});
+
+/**
+ * Stand the solvency guard down for the build.
+ *
+ * Normally a live position may only open if the book could pay it. While
+ * withdrawals are not connected nothing can be paid out at all, so during the
+ * build that check refuses trades to protect a payout path that does not yet
+ * exist.
+ *
+ * What makes this safe to offer is that it cannot be left on by accident. The
+ * database reads the setting together with the payout configuration: the
+ * moment withdrawals can actually run, the relaxation stops applying on its
+ * own, and this route will not even set it. Finishing withdrawals is what
+ * re-arms the guard — not remembering to come back here.
+ */
+adminRouter.post('/solvency-guard', async (req, res) => {
+  const relaxed = (req.body as { relaxed?: unknown }).relaxed === true;
+  const reason = String((req.body as { reason?: unknown }).reason ?? '').trim();
+  if (reason.length < 3) {
+    res.status(400).json({
+      error: 'REASON_REQUIRED',
+      message: 'Give a reason — it is stored against the change.',
+    });
+    return;
+  }
+
+  const { data, error } = await db.rpc('fpesa_set_solvency_guard', {
+    p_admin: req.user!.id,
+    p_relaxed: relaxed,
+    p_reason: reason,
+  });
+
+  if (error) {
+    const code = pgErrorCode(error.message);
+    if (code === 'PAYOUTS_LIVE') {
+      res.status(409).json({
+        error: code,
+        message:
+          'Withdrawals are live, so the guard stays on. A trader can be paid now, ' +
+          'which is exactly when the book has to be able to pay.',
+      });
+      return;
+    }
+    if (code === 'REASON_REQUIRED') {
+      res.status(400).json({ error: code, message: 'Give a reason.' });
+      return;
+    }
+    console.error('[admin] solvency guard update failed:', error.message);
+    res.status(500).json({ error: 'GUARD_FAILED', message: 'Could not change the guard.' });
+    return;
+  }
+
+  console.log(
+    '[admin] ' + req.user!.username + ' ' + (relaxed ? 'stood down' : 'restored') +
+    ' the solvency guard: ' + reason
+  );
+
+  await notifyFloatChanged();
+  const book = await solvency.read(0);
+  res.json({
+    ...(data as Record<string, unknown>),
     book,
     maxLiveStake: solvency.maxLiveStake(book.headroom),
   });

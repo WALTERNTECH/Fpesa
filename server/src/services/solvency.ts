@@ -26,6 +26,17 @@ class SolvencyView {
   private readAt = 0;
   private inflight: Promise<BookFloat> | null = null;
   private floatTimer: NodeJS.Timeout | null = null;
+  /**
+   * Whether the build-phase relaxation currently applies.
+   *
+   * Read from the database rather than kept here, because the database is
+   * where it is decided: the setting only counts while payouts cannot run, and
+   * fpesa_solvency_guard_relaxed() is the single answer both the ceiling shown
+   * in the panel and the check inside fpesa_place_trade come from. Two
+   * independent opinions about this would show a trader a ceiling the
+   * placement does not honour.
+   */
+  private relaxedFlag = false;
 
   /** Fresh enough for a ceiling shown in the UI; never used to permit a trade. */
   async read(maxAgeMs = 10_000): Promise<BookFloat> {
@@ -46,6 +57,8 @@ class SolvencyView {
           atRisk: Number(row.atRisk ?? 0),
           headroom: Number(row.headroom ?? 0),
         };
+        const { data: relaxed } = await db.rpc('fpesa_solvency_guard_relaxed');
+        this.relaxedFlag = relaxed === true;
         this.readAt = Date.now();
       } catch (err) {
         console.error('[solvency] could not read the book float:', err);
@@ -145,7 +158,15 @@ class SolvencyView {
    * Returned so the trade panel can show a real ceiling instead of letting
    * someone type an amount that is only refused after they tap.
    */
+  /** True while the guard is deliberately stood down for the build. */
+  isRelaxed(): boolean {
+    return this.relaxedFlag;
+  }
+
   maxLiveStake(headroom = this.cached.headroom): number {
+    // Relaxed, the book is not the constraint, so quoting a ceiling derived
+    // from it would be a fiction the placement does not enforce.
+    if (this.relaxedFlag) return env.maxStake;
     if (env.maxProfitMultiple <= 0) return env.maxStake;
     // A position may only take a share of the book, so the ceiling is measured
     // against that share rather than the whole of headroom.

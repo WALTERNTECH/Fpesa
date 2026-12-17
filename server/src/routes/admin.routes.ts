@@ -1,7 +1,8 @@
 import { Router } from 'express';
 import { env } from '../env.js';
 import { db, pgErrorCode } from '../lib/db.js';
-import { requireAuth } from '../lib/auth.js';
+import { normalisePhone, requireAuth } from '../lib/auth.js';
+import { startFloatTopUp, WalletError } from '../services/wallet.js';
 import { notifyBalance, notifyEdgeChanged, notifyFloatChanged } from './internal.routes.js';
 import { exposureGuard } from '../services/exposure.js';
 import { solvency } from '../services/solvency.js';
@@ -424,6 +425,89 @@ adminRouter.post('/float', async (req, res) => {
     ok: true,
     previous: result.previous,
     float: result.value,
+    book,
+    maxLiveStake: solvency.maxLiveStake(book.headroom),
+  });
+});
+
+/**
+ * Top the float up with real money.
+ *
+ * Setting the float by hand is a claim; this is the claim with a receipt. The
+ * operator pays the paybill from their own phone and the float rises by
+ * exactly what Safaricom confirms arrived — never by what was typed, and never
+ * before the money lands.
+ *
+ * The prompt is sent from here but the callback goes to the trading app, which
+ * is the half that serves webhooks; callbackUrl() already resolves to the
+ * upstream when running as the console. The two halves share a database, so
+ * the result finds this transaction by reference wherever it was started.
+ */
+adminRouter.post('/float/topup', async (req, res) => {
+  const amount = Number((req.body as { amount?: unknown }).amount);
+  if (!Number.isFinite(amount) || amount <= 0) {
+    res.status(400).json({ error: 'VALIDATION', message: 'Enter a valid amount.' });
+    return;
+  }
+
+  const rawPhone = (req.body as { phone?: string }).phone;
+  const phone = rawPhone ? normalisePhone(String(rawPhone)) : req.user!.phone;
+  if (!phone) {
+    res.status(400).json({
+      error: 'INVALID_PHONE',
+      message: 'Enter a valid Safaricom number, like 0712345678.',
+    });
+    return;
+  }
+
+  try {
+    const tx = await startFloatTopUp({ id: req.user!.id, phone }, amount, phone);
+    console.log(
+      '[admin] ' + req.user!.username + ' started a KSh ' + Math.round(amount) +
+      ' float top-up from ' + phone + ' (' + tx.reference + ')'
+    );
+    res.status(202).json({
+      transaction: tx,
+      message:
+        'Check your phone and enter your M-Pesa PIN to pay KSh ' +
+        Math.round(amount).toLocaleString('en-KE') +
+        '. The float rises when Safaricom confirms it.',
+    });
+  } catch (err) {
+    if (err instanceof WalletError) {
+      res.status(err.status).json({ error: err.code, message: err.message });
+      return;
+    }
+    console.error('[admin] float top-up failed:', err);
+    res.status(500).json({ error: 'TOPUP_FAILED', message: 'Could not start the top-up.' });
+  }
+});
+
+/** Polled by the console while the STK prompt is on the operator's phone. */
+adminRouter.get('/float/topup/:reference', async (req, res) => {
+  const { data } = await db
+    .from('transactions')
+    .select('reference, amount, status, phone, mpesa_receipt, result_desc, created_at')
+    .eq('reference', req.params.reference)
+    .eq('kind', 'FLOAT_TOPUP')
+    .maybeSingle();
+
+  if (!data) {
+    res.status(404).json({ error: 'NOT_FOUND', message: 'No such top-up.' });
+    return;
+  }
+
+  const r = data as Record<string, unknown>;
+  const book = await solvency.read(0);
+  res.json({
+    reference: r.reference,
+    amount: Number(r.amount),
+    status: r.status,
+    phone: r.phone,
+    receipt: r.mpesa_receipt,
+    detail: r.result_desc,
+    createdAt: r.created_at,
+    float: book.operatorFloat,
     book,
     maxLiveStake: solvency.maxLiveStake(book.headroom),
   });

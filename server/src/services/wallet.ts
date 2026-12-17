@@ -16,6 +16,7 @@ import {
   type TxKind,
 } from './payments.js';
 import { paymentConfig } from './payment-config.js';
+import { solvency } from './solvency.js';
 
 export type TxRow = {
   id: string;
@@ -74,7 +75,7 @@ export class WalletError extends Error {
  * mysterious failed payment instead of a validation error. The old
  * "FP-D-XXXXXXXXXXXX" form was seventeen.
  */
-function reference(kind: 'D' | 'W'): string {
+function reference(kind: 'D' | 'W' | 'F'): string {
   return kind + randomBytes(5).toString('hex').toUpperCase();
 }
 
@@ -222,6 +223,86 @@ export async function startDeposit(user: {
       .eq('id', row.id);
     if (err instanceof PaymentError) throw new WalletError(err.code, err.message, err.status);
     throw new WalletError('DEPOSIT_FAILED', 'Could not send the M-Pesa prompt.', 502);
+  }
+}
+
+/**
+ * Fund the house float with real money.
+ *
+ * The float is what the solvency guard measures a live position against, and
+ * until now it was a typed number — a statement about the payout account that
+ * nothing checked. This is the same statement with an M-Pesa receipt behind
+ * it: the operator pays the paybill from their own phone, and the float rises
+ * by exactly what arrived.
+ *
+ * It is not a trader deposit and must never be mistaken for one. It credits no
+ * balance, carries no turnover requirement, and stays out of the public feed.
+ * The book counts only DEPOSIT rows as trader cash, so this money is counted
+ * once, as operator float.
+ */
+export async function startFloatTopUp(
+  admin: { id: string; phone: string },
+  amount: number,
+  payFrom?: string
+): Promise<PublicTx> {
+  const phone = payFrom || admin.phone;
+  const value = Math.round(amount);
+  if (!Number.isFinite(value) || value < env.minDeposit) {
+    throw new WalletError('AMOUNT_TOO_LOW', 'Minimum top-up is KSh ' + env.minDeposit + '.');
+  }
+  if (MAX_DEPOSIT > 0 && value > MAX_DEPOSIT) {
+    throw new WalletError(
+      'AMOUNT_TOO_HIGH',
+      'Maximum single top-up is KSh ' + MAX_DEPOSIT.toLocaleString('en-KE') + '.'
+    );
+  }
+
+  const ref = reference('F');
+  assertCollectable();
+  callbackUrl();
+
+  const { data, error } = await db
+    .from('transactions')
+    .insert({
+      user_id: admin.id,
+      kind: 'FLOAT_TOPUP',
+      amount: value,
+      phone,
+      reference: ref,
+      status: 'PENDING',
+    })
+    .select('*')
+    .single();
+
+  if (error || !data) {
+    console.error('[wallet] could not record float top-up:', error?.message);
+    throw new WalletError('TOPUP_FAILED', 'Could not start the top-up.', 500);
+  }
+  const row = data as TxRow;
+
+  try {
+    const provider = await initiateStkPush({
+      phone,
+      amount: value,
+      reference: ref,
+      callbackUrl: callbackUrl(),
+    });
+    await db
+      .from('transactions')
+      .update({ provider_txn_id: provider.providerId, updated_at: new Date().toISOString() })
+      .eq('id', row.id);
+    return toPublicTx({ ...row, provider_txn_id: provider.providerId });
+  } catch (err) {
+    await db
+      .from('transactions')
+      .update({
+        status: 'FAILED',
+        result_desc: err instanceof Error ? err.message : 'Request failed',
+        updated_at: new Date().toISOString(),
+      })
+      .eq('id', row.id);
+    if (err instanceof PaymentError) throw new WalletError(err.code, err.message, err.status);
+    throw new WalletError('TOPUP_FAILED', 'Could not send the M-Pesa prompt.', 502);
   }
 }
 
@@ -409,8 +490,29 @@ export async function finaliseTransaction(
     console.warn('[wallet] callback for unknown reference ' + ref);
     return;
   }
-  const tx = existing as { id: string; kind: 'DEPOSIT' | 'WITHDRAWAL'; user_id: string; amount: string | number; status: string };
+  const tx = existing as { id: string; kind: 'DEPOSIT' | 'WITHDRAWAL' | 'FLOAT_TOPUP'; user_id: string; amount: string | number; status: string };
   if (tx.status !== 'PENDING') return;
+
+  // A float top-up moves the operator's own money, not a trader balance, so it
+  // settles on its own path: no credit, no feed entry, and the cached book is
+  // dropped so the new capacity is visible on the next quote rather than when
+  // the cache happens to expire.
+  if (tx.kind === 'FLOAT_TOPUP') {
+    const { error: topupErr } = await db.rpc('fpesa_apply_float_topup', {
+      p_reference: ref,
+      p_status: status,
+      p_receipt: receipt,
+      p_result_code: resultCode,
+      p_result_desc: resultDesc,
+      p_provider_id: providerId,
+    });
+    if (topupErr) {
+      console.error('[wallet] fpesa_apply_float_topup failed for ' + ref + ':', topupErr.message);
+      return;
+    }
+    if (status === 'SUCCESS') solvency.invalidate();
+    return;
+  }
 
   const fn = tx.kind === 'DEPOSIT' ? 'fpesa_apply_deposit' : 'fpesa_settle_withdrawal';
   const args: Record<string, unknown> =

@@ -629,6 +629,11 @@ function FloatEditor(): JSX.Element {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [topAmount, setTopAmount] = useState('');
+  const [topPhone, setTopPhone] = useState('');
+  const [topBusy, setTopBusy] = useState(false);
+  const [topStage, setTopStage] = useState<string | null>(null);
+  const [topError, setTopError] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     try {
@@ -665,6 +670,63 @@ function FloatEditor(): JSX.Element {
     }
   };
 
+  const topValue = Number(topAmount);
+  const canTop = Number.isFinite(topValue) && topValue > 0 && !topBusy;
+
+  /**
+   * Send the prompt, then wait for Safaricom rather than assuming.
+   *
+   * The float only moves when the callback confirms the money arrived, so the
+   * console watches the transaction instead of reporting success on a 202 —
+   * an STK prompt that is never answered would otherwise read as funded.
+   */
+  const topUp = async (): Promise<void> => {
+    setTopBusy(true); setTopError(null); setTopStage('Sending the prompt…'); setNotice(null);
+    try {
+      const started = await call<{ transaction: { reference: string }; message: string }>(
+        '/admin/float/topup',
+        { amount: topValue, ...(topPhone.trim() ? { phone: topPhone.trim() } : {}) }
+      );
+      const ref = started.transaction.reference;
+      setTopStage(started.message);
+
+      const deadline = Date.now() + 120_000;
+      for (;;) {
+        await new Promise((r) => setTimeout(r, 2500));
+        const s = await call<{ status: string; detail: string | null; receipt: string | null;
+                              float: number; maxLiveStake: number }>('/admin/float/topup/' + ref);
+        if (s.status === 'SUCCESS') {
+          setTopStage(null);
+          setTopAmount('');
+          setNotice(
+            'Received' + (s.receipt ? ' (' + s.receipt + ')' : '') + '. Float is now ' +
+            ksh(s.float) + ' — largest live trade ' + ksh(s.maxLiveStake) + '.'
+          );
+          await load();
+          return;
+        }
+        if (s.status !== 'PENDING') {
+          setTopStage(null);
+          setTopError(s.detail || 'The payment was not completed.');
+          return;
+        }
+        if (Date.now() > deadline) {
+          setTopStage(null);
+          setTopError(
+            'Still waiting on Safaricom. If you paid, the float updates by itself when ' +
+            'the confirmation lands — reload in a minute.'
+          );
+          return;
+        }
+      }
+    } catch (err) {
+      setTopStage(null);
+      setTopError(err instanceof Error ? err.message : 'Could not start the top-up.');
+    } finally {
+      setTopBusy(false);
+    }
+  };
+
   if (!d) return <section><h2>Float</h2><p className="muted">Loading…</p></section>;
 
   // What the trader can stake follows from the float, so show the arithmetic
@@ -682,8 +744,10 @@ function FloatEditor(): JSX.Element {
 
       {d.float === 0 && (
         <div className="warn">
-          The float is zero, so headroom is zero and <b>no live position can open</b>.
-          Fund the payout wallet, then enter that amount here.
+          Your float is zero, so the only money behind a payout is traders&rsquo; own
+          deposits less what they are already owed — {ksh(d.book.headroom)} of headroom,
+          capping a live trade at <b>{ksh(d.maxLiveStake)}</b>. Top up below, or record
+          what is already in the payout wallet.
         </div>
       )}
       {error && <div className="err">{error}</div>}
@@ -698,7 +762,41 @@ function FloatEditor(): JSX.Element {
         <Stat k="Largest live trade" v={ksh(d.maxLiveStake)} />
       </div>
 
+      <div className="adjust" style={{ marginTop: 14 }}>
+        <h3 className="sub">Add money by M-Pesa</h3>
+        {topError && <div className="err">{topError}</div>}
+        {topStage && <p className="preview">{topStage}</p>}
+        <div className="row">
+          <label>
+            Amount to pay in (KSh)
+            <input
+              type="number"
+              value={topAmount}
+              onChange={(e) => { setTopAmount(e.target.value); setTopError(null); }}
+              placeholder="e.g. 50000"
+            />
+          </label>
+          <label>
+            Pay from
+            <input
+              value={topPhone}
+              onChange={(e) => { setTopPhone(e.target.value); setTopError(null); }}
+              placeholder="your M-Pesa number"
+            />
+          </label>
+        </div>
+        <button className="btn" disabled={!canTop} onClick={() => void topUp()}>
+          {topBusy ? 'Waiting for M-Pesa…' : 'Send me the prompt'}
+        </button>
+        <p className="note nomargin">
+          This pays your own paybill from your own phone and raises the float by exactly
+          what Safaricom confirms arrived — so the figure has a receipt behind it rather
+          than your word. It credits no trading balance and never appears in the feed.
+        </p>
+      </div>
+
       <div className="adjust">
+        <h3 className="sub">Or record what is already there</h3>
         <div className="row">
           <label>
             Amount in the payout wallet

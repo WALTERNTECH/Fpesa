@@ -469,13 +469,22 @@ function Dashboard({ onOut }: { onOut: () => void }): JSX.Element {
                   a trader on a winning run consuming the whole book and closing the desk to
                   everyone else — so the largest live trade is headroom ×{' '}
                   {(d.float.positionShare * 100).toFixed(0)}% ÷ {d.settings.maxProfitMultiple}.
-                  {d.float.maxLiveStake < d.settings.minStake && (
+                  {d.float.maxLiveStake < d.settings.minStake ? (
                     <>
-                      {' '}<b>Live trading cannot open a position right now.</b> Raise
-                      OPERATOR_FLOAT to the amount actually sitting in the payout account,
-                      or let the house margin build it up.
+                      {' '}<b>Live trading cannot open a position right now</b> — traders are
+                      told it is at capacity and sent to demo. Set <b>your float</b> at the top
+                      of this tab to what is actually sitting in the payout account, or let the
+                      house margin build it up.
                     </>
-                  )}
+                  ) : d.float.maxLiveStake < d.settings.minStake * 10 ? (
+                    <>
+                      {' '}<b>Live trading is capped at {ksh(d.float.maxLiveStake)} a trade</b>{' '}
+                      and traders see that ceiling on anything larger. Your float reads{' '}
+                      {ksh(d.float.operatorFloat)}, so the only money backing a payout is
+                      traders&rsquo; own deposits less what they are already owed. Set it at the
+                      top of this tab and the ceiling rises with it.
+                    </>
+                  ) : null}
                 </p>
               </section>
             )}

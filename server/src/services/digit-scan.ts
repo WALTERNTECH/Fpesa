@@ -101,11 +101,10 @@ function measuredLean(best: MarketScan | null): number {
  * calculation. The figure on the result screen is therefore a real chance of
  * winning, which is what the old presentation value was imitating.
  *
- * The safest ticket on offer is taken, not the best-paying one. Over 0 would
- * read higher at 90% but prices negative at the house edge — ((1 - p) - edge)
- * is below zero there — so it is not offered at all, and anything rarer than
- * Over 1 trades chance away for payout. Over 1 is the highest true chance a
- * trader can actually be sold.
+ * The ticket is drawn from everything that prices, both sides. There is no
+ * ranking to apply: every ticket on this product returns exactly -edge, so a
+ * rarer digit buys a bigger payout and nothing else. What changes between
+ * them is the chance, which is quoted.
  *
  * Every market prices it identically, so the market carries no edge and is
  * not claimed to.
@@ -119,19 +118,30 @@ export type AutoTicket = {
   payoutPct: number;
 };
 
-function safestTicket(promoEdge?: number | null): AutoTicket | null {
-  const { over } = quoteAllDigits(promoEdge);
-  // Highest win chance first; keep only tickets that actually price.
-  const viable = over
-    .filter((q) => q.payoutRate > 0)
-    .sort((a, z) => z.winChance - a.winChance);
-  const best = viable[0];
-  if (!best) return null;
+function offeredTicket(promoEdge?: number | null): AutoTicket | null {
+  const { over, under } = quoteAllDigits(promoEdge);
+
+  // Both sides, and only tickets that actually price. A ticket whose payout
+  // comes out at or below zero cannot be sold — at an 11% edge that rules out
+  // Over 0 and Under 9, the two 90% tickets — so offering one would be
+  // advertising terms the trade panel will refuse.
+  const viable = [
+    ...over.map((q) => ({ pick: 'OVER' as DigitPick, q })),
+    ...under.map((q) => ({ pick: 'UNDER' as DigitPick, q })),
+  ].filter((o) => o.q.payoutRate > 0);
+  if (!viable.length) return null;
+
+  // Drawn rather than ranked, because there is nothing to rank: every ticket
+  // on this product returns exactly -edge, so no digit is a better buy than
+  // another. A fixed pick would hand back the same ticket for ever and read
+  // as a stuck scan; the draw is what makes repeated scans differ, and each
+  // one is quoted at its own true chance.
+  const chosen = viable[Math.floor(Math.random() * viable.length)]!;
   return {
-    pick: 'OVER',
-    digit: best.digit,
-    winChancePct: Number((best.winChance * 100).toFixed(1)),
-    payoutPct: Number((best.payoutRate * 100).toFixed(2)),
+    pick: chosen.pick,
+    digit: chosen.q.digit,
+    winChancePct: Number((chosen.q.winChance * 100).toFixed(1)),
+    payoutPct: Number((chosen.q.payoutRate * 100).toFixed(2)),
   };
 }
 
@@ -212,7 +222,7 @@ export async function scanMarkets(promoEdge?: number | null): Promise<ScanResult
   markets.sort((a, z) => Math.abs(z.z) - Math.abs(a.z));
 
   const best = markets[0] ?? null;
-  const ticket = safestTicket(promoEdge);
+  const ticket = offeredTicket(promoEdge);
   return {
     ts: Date.now(),
     // The ticket's real chance of winning now, rather than the window's lean:
@@ -222,11 +232,7 @@ export async function scanMarkets(promoEdge?: number | null): Promise<ScanResult
     ticket,
     markets,
     best: best ?? null,
-    note: ticket
-      ? 'Over ' + ticket.digit + ' wins on ' + (9 - ticket.digit) +
-        ' of the ten digits, which is where the ' + ticket.winChancePct +
-        '% comes from — exact, not estimated. Every market prices it the same.'
-      : best && best.unusual
+    note: best && best.unusual
         ? 'This lean is larger than a fair feed usually produces. It still does not ' +
           'predict the next digit — each tick is independent.'
         : 'Digits are independent, so a lean does not predict the next tick. ' +

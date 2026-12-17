@@ -151,12 +151,14 @@ tradeRouter.get('/digits/quote', requireAuth, (req, res) => {
  * predict the next digit — see services/digit-scan.ts for why there is nothing
  * there to predict.
  */
-tradeRouter.get('/digits/scan', requireAuth, async (_req, res) => {
+tradeRouter.get('/digits/scan', requireAuth, async (req, res) => {
   if (!digitsEnabled()) {
     res.status(503).json({ error: 'DIGITS_OFF', message: 'That product is not available yet.' });
     return;
   }
-  res.json(await scanMarkets());
+  // Priced for this trader: a promotional edge changes the payout, and a
+  // scan quoting the standard one would offer a ticket they cannot be sold.
+  res.json(await scanMarkets(req.user!.promoEdge));
 });
 
 // A human cannot meaningfully place more than a couple of trades a second;

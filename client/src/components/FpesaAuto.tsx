@@ -13,7 +13,10 @@ const SCAN_MS = 10_000;
  * not guessed. The result sets the ticket in one tap.
  */
 export function FpesaAuto(): JSX.Element {
-  const { scan, scanError, runScan, closeModal, setSymbol, setDigitMarket, submitTrade, config } = useApp();
+  const {
+    scan, scanError, runScan, closeModal,
+    setSymbol, setDigitMarket, setTradeType, setDigit, submitTrade, config,
+  } = useApp();
   const [progress, setProgress] = useState(0);
   const [stage, setStage] = useState('');
   const [done, setDone] = useState(false);
@@ -50,7 +53,7 @@ export function FpesaAuto(): JSX.Element {
   }, []);
 
   const best = scan?.best ?? null;
-  const side = best?.leaning ?? null;
+  const ticket = scan?.ticket ?? null;
 
   return (
     <Modal title="Fpesa Auto" onClose={closeModal}>
@@ -97,22 +100,21 @@ export function FpesaAuto(): JSX.Element {
         </div>
       )}
 
-      {done && best && (
+      {done && best && ticket && (
         <div className="pick">
           <div className="pick-mkt">{best.name}</div>
-          <div className={'pick-side ' + (side === 'EVEN' ? 'even' : 'odd')}>
-            {side === 'EVEN' ? 'Even' : 'Odd'}
+          <div className="pick-side even">
+            Over {ticket.digit}
           </div>
-          <div className="pick-pct tnum">{(scan?.conviction ?? 0).toFixed(1)}%</div>
-          {/* What this number is, said next to it. It describes the window
-              just measured; it is not the chance of the trade winning, which
-              is 50% before the spread on every market. */}
+          <div className="pick-pct tnum">{ticket.winChancePct.toFixed(0)}%</div>
+          {/* A real chance of winning, not a confidence score: the last digit
+              is uniform, so this is counting digits rather than estimating. */}
           <div className="pick-sub">
-            landed {side === 'EVEN' ? 'even' : 'odd'} over the last{' '}
-            {best.samples.toLocaleString()} ticks
+            chance of winning · pays {ticket.payoutPct.toFixed(1)}%
           </div>
           <div className="pick-note">
-            Digits are independent — this does not predict the next tick.
+            Over {ticket.digit} wins on {9 - ticket.digit} of the ten digits. Exact,
+            not a forecast — and every market prices it the same.
           </div>
 
           <button
@@ -120,14 +122,16 @@ export function FpesaAuto(): JSX.Element {
             style={{ marginTop: 16 }}
             onClick={() => {
               setSymbol(best.symbol);
-              setDigitMarket('EVEN_ODD');
+              setDigitMarket('OVER_UNDER');
+              setTradeType('DIGITS_OVER');
+              setDigit(ticket.digit);
               closeModal();
-              // Opens the position on the picked side straight away: the point
-              // of the pick is the trade, not a filled-in form.
-              void submitTrade('BUY', side === 'EVEN' ? 'EVEN' : 'ODD');
+              // Opens the position straight away: the point of the pick is the
+              // trade, not a filled-in form.
+              void submitTrade('BUY', 'OVER');
             }}
           >
-            Trade {side === 'EVEN' ? 'Even' : 'Odd'} on {best.name}
+            Trade Over {ticket.digit} on {best.name}
           </button>
           <button className="btn btn-dark btn-block" style={{ marginTop: 8 }} onClick={start}>
             Scan again

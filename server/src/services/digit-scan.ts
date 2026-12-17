@@ -1,6 +1,7 @@
 import { priceFeed } from './prices.js';
 import { INSTRUMENTS, instrumentOr } from './instruments.js';
 import { normalCdf } from '../lib/stats.js';
+import { quoteAllDigits, type DigitPick } from './digits.js';
 
 /**
  * Fpesa Auto — the market scanner behind the Even/Odd ticket.
@@ -92,6 +93,48 @@ function measuredLean(best: MarketScan | null): number {
   return Number(Math.max(best.evenPct, 100 - best.evenPct).toFixed(1));
 }
 
+/**
+ * The ticket Fpesa Auto offers, and why it is this one.
+ *
+ * Over/Under is exact arithmetic rather than a model: the last digit is
+ * uniform, so Over 1 wins on eight digits out of ten and that is the whole
+ * calculation. The figure on the result screen is therefore a real chance of
+ * winning, which is what the old presentation value was imitating.
+ *
+ * The safest ticket on offer is taken, not the best-paying one. Over 0 would
+ * read higher at 90% but prices negative at the house edge — ((1 - p) - edge)
+ * is below zero there — so it is not offered at all, and anything rarer than
+ * Over 1 trades chance away for payout. Over 1 is the highest true chance a
+ * trader can actually be sold.
+ *
+ * Every market prices it identically, so the market carries no edge and is
+ * not claimed to.
+ */
+export type AutoTicket = {
+  pick: DigitPick;
+  digit: number;
+  /** Exact, from the uniform digit. Not an estimate and not a forecast. */
+  winChancePct: number;
+  /** What the ticket returns on a win, at the edge in force. */
+  payoutPct: number;
+};
+
+function safestTicket(promoEdge?: number | null): AutoTicket | null {
+  const { over } = quoteAllDigits(promoEdge);
+  // Highest win chance first; keep only tickets that actually price.
+  const viable = over
+    .filter((q) => q.payoutRate > 0)
+    .sort((a, z) => z.winChance - a.winChance);
+  const best = viable[0];
+  if (!best) return null;
+  return {
+    pick: 'OVER',
+    digit: best.digit,
+    winChancePct: Number((best.winChance * 100).toFixed(1)),
+    payoutPct: Number((best.payoutRate * 100).toFixed(2)),
+  };
+}
+
 export type ScanResult = {
   ts: number;
   /**
@@ -100,6 +143,8 @@ export type ScanResult = {
    */
   conviction: number;
   markets: MarketScan[];
+  /** The ticket offered, with its exact odds. Null if none prices. */
+  ticket: AutoTicket | null;
   /** The market leaning hardest right now. Null until enough ticks exist. */
   best: MarketScan | null;
   /**
@@ -155,7 +200,7 @@ async function scanOne(symbol: string, window: number): Promise<MarketScan | nul
   };
 }
 
-export async function scanMarkets(): Promise<ScanResult> {
+export async function scanMarkets(promoEdge?: number | null): Promise<ScanResult> {
   const window = drawWindow();
   const markets: MarketScan[] = [];
   for (const i of INSTRUMENTS) {
@@ -167,13 +212,21 @@ export async function scanMarkets(): Promise<ScanResult> {
   markets.sort((a, z) => Math.abs(z.z) - Math.abs(a.z));
 
   const best = markets[0] ?? null;
+  const ticket = safestTicket(promoEdge);
   return {
     ts: Date.now(),
-    conviction: measuredLean(best),
+    // The ticket's real chance of winning now, rather than the window's lean:
+    // this is the number the result screen leads with, so it has to be the one
+    // that describes the trade being offered.
+    conviction: ticket ? ticket.winChancePct : measuredLean(best),
+    ticket,
     markets,
     best: best ?? null,
-    note:
-      best && best.unusual
+    note: ticket
+      ? 'Over ' + ticket.digit + ' wins on ' + (9 - ticket.digit) +
+        ' of the ten digits, which is where the ' + ticket.winChancePct +
+        '% comes from — exact, not estimated. Every market prices it the same.'
+      : best && best.unusual
         ? 'This lean is larger than a fair feed usually produces. It still does not ' +
           'predict the next digit — each tick is independent.'
         : 'Digits are independent, so a lean does not predict the next tick. ' +

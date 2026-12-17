@@ -32,6 +32,14 @@ export type TradeType =
 /** Which digit market the ticket is on. */
 export type DigitMarket = 'EVEN_ODD' | 'OVER_UNDER';
 
+/** The ticket Fpesa Auto offers, with odds that are arithmetic not estimate. */
+export type AutoTicket = {
+  pick: 'OVER' | 'UNDER';
+  digit: number;
+  winChancePct: number;
+  payoutPct: number;
+};
+
 /** One win rate on offer, priced for both sides. */
 export type DigitalWinRate = {
   winRate: number;
@@ -83,9 +91,11 @@ export type MarketScan = {
 
 export type ScanReport = {
   ts: number;
-  /** Pre-production presentation value — see the server's digit-scan service. */
+  /** The offered ticket's real chance of winning, as a percentage. */
   conviction: number;
   markets: MarketScan[];
+  /** The ticket on offer, with exact odds. Null if none prices. */
+  ticket: AutoTicket | null;
   best: MarketScan | null;
   note: string;
 };

@@ -434,18 +434,21 @@ adminRouter.post('/float', async (req, res) => {
 });
 
 /**
- * Stand the solvency guard down for the build.
+ * Arm or switch off the solvency guard.
  *
- * Normally a live position may only open if the book could pay it. While
- * withdrawals are not connected nothing can be paid out at all, so during the
- * build that check refuses trades to protect a payout path that does not yet
- * exist.
+ * Armed, a live position only opens if the book could cover its maximum
+ * payout. Off, it opens regardless, and balances can grow past the money
+ * standing behind them.
  *
- * What makes this safe to offer is that it cannot be left on by accident. The
- * database reads the setting together with the payout configuration: the
- * moment withdrawals can actually run, the relaxation stops applying on its
- * own, and this route will not even set it. Finishing withdrawals is what
- * re-arms the guard — not remembering to come back here.
+ * This was briefly coupled to the payout configuration so that connecting
+ * withdrawals re-armed it automatically. The operator asked for the switch to
+ * stay in their hands, so the coupling is gone and the state is whatever was
+ * last set here.
+ *
+ * That leaves one combination worth naming, because nothing now prevents it:
+ * guard off with payouts live means a trader can win more than the book holds
+ * and be paid it, out of a paybill that also holds other traders' deposits.
+ * The response carries the figures so the console can say so plainly.
  */
 adminRouter.post('/solvency-guard', async (req, res) => {
   const relaxed = (req.body as { relaxed?: unknown }).relaxed === true;
@@ -466,15 +469,6 @@ adminRouter.post('/solvency-guard', async (req, res) => {
 
   if (error) {
     const code = pgErrorCode(error.message);
-    if (code === 'PAYOUTS_LIVE') {
-      res.status(409).json({
-        error: code,
-        message:
-          'Withdrawals are live, so the guard stays on. A trader can be paid now, ' +
-          'which is exactly when the book has to be able to pay.',
-      });
-      return;
-    }
     if (code === 'REASON_REQUIRED') {
       res.status(400).json({ error: code, message: 'Give a reason.' });
       return;

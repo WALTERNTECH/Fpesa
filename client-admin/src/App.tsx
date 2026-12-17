@@ -740,9 +740,9 @@ function FloatEditor(): JSX.Element {
       );
       setNotice(
         res.relaxed
-          ? 'Guard stood down. Positions open regardless of what the book could pay — ' +
-            'it comes back by itself the moment withdrawals go live.'
-          : 'Guard back on. Largest live trade is ' + ksh(res.maxLiveStake) + '.'
+          ? 'Guard off. Positions open regardless of what the book could pay. It stays ' +
+            'off until you arm it here.'
+          : 'Guard armed. Largest live trade is ' + ksh(res.maxLiveStake) + '.'
       );
       setGuardReason('');
       await load();
@@ -770,10 +770,13 @@ function FloatEditor(): JSX.Element {
 
       {d.guardRelaxed && (
         <div className="err">
-          <b>The solvency guard is standing down.</b> A position opens whether or not the
-          book could pay it, so balances here can grow past the money behind them. This is
-          only safe because withdrawals are not connected — nothing can leave. It re-arms
-          by itself the moment payouts go live; you do not have to come back for it.
+          <b>The solvency guard is off.</b> A position opens whether or not the book could
+          pay it, so balances can grow past the money behind them.{' '}
+          {d.payoutsLive
+            ? 'Withdrawals are live, so those balances can also leave — paid out of ' +
+              'whatever is in the paybill, which holds ' + ksh(d.book.cash) + ' with ' +
+              ksh(d.book.owed) + ' of it owed to traders.'
+            : 'Withdrawals are not connected, so nothing can leave yet.'}
         </div>
       )}
 
@@ -870,42 +873,43 @@ function FloatEditor(): JSX.Element {
       </div>
 
       <div className="adjust">
-        <h3 className="sub">Solvency guard</h3>
+        <h3 className="sub">
+          Solvency guard{' '}
+          <span className={d.guardRelaxed ? 'pill warn-pill' : 'pill'}>
+            {d.guardRelaxed ? 'OFF' : 'ARMED'}
+          </span>
+        </h3>
         <p className="note nomargin" style={{ marginBottom: 10 }}>
-          {d.payoutsLive
-            ? 'Withdrawals are live, so this stays on: a trader can be paid now, which is ' +
-              'exactly when the book has to be able to pay.'
-            : d.guardRelaxed
-              ? 'Stood down for the build. Trade freely at any size; the ceiling above does ' +
-                'not apply. Connecting withdrawals puts it back on its own.'
-              : 'On. A live position may only open if the book could cover its maximum ' +
-                'payout — which is what caps a trade at ' + ksh(d.maxLiveStake) + ' today.'}
+          {d.guardRelaxed
+            ? 'Off. A position opens at any size the account can fund — up to ' +
+              ksh(d.maxLiveStake) + ' — whether or not the book could pay it.'
+            : 'Armed. A live position only opens if the book could cover its maximum ' +
+              'payout, which is what caps a trade at ' + ksh(d.maxLiveStake) + ' today.'}
+          {d.payoutsLive && d.guardRelaxed
+            ? ' Withdrawals are live, so a win it could not cover can still be paid out.'
+            : ''}
         </p>
-        {!d.payoutsLive && (
-          <>
-            <div className="row">
-              <label>
-                Reason
-                <input
-                  value={guardReason}
-                  onChange={(e) => setGuardReason(e.target.value)}
-                  placeholder={d.guardRelaxed ? 'e.g. done testing' : 'e.g. building, testing two traders'}
-                />
-              </label>
-            </div>
-            <button
-              className={'btn' + (d.guardRelaxed ? '' : ' ghost')}
-              disabled={guardBusy}
-              onClick={() => void setGuard(!d.guardRelaxed)}
-            >
-              {guardBusy
-                ? 'Saving…'
-                : d.guardRelaxed
-                  ? 'Put the guard back on'
-                  : 'Stand the guard down for the build'}
-            </button>
-          </>
-        )}
+        <div className="row">
+          <label>
+            Reason
+            <input
+              value={guardReason}
+              onChange={(e) => setGuardReason(e.target.value)}
+              placeholder={d.guardRelaxed ? 'e.g. done testing' : 'e.g. testing with real money'}
+            />
+          </label>
+        </div>
+        <button
+          className={'btn' + (d.guardRelaxed ? '' : ' ghost')}
+          disabled={guardBusy}
+          onClick={() => void setGuard(!d.guardRelaxed)}
+        >
+          {guardBusy
+            ? 'Saving…'
+            : d.guardRelaxed
+              ? 'Arm the guard'
+              : 'Switch the guard off'}
+        </button>
       </div>
 
       {d.history.length > 0 && (

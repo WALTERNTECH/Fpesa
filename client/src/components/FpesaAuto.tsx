@@ -13,7 +13,7 @@ const SCAN_MS = 10_000;
  * not guessed. The result sets the ticket in one tap.
  */
 export function FpesaAuto(): JSX.Element {
-  const { scan, runScan, closeModal, setSymbol, setDigitMarket, submitTrade, config } = useApp();
+  const { scan, scanError, runScan, closeModal, setSymbol, setDigitMarket, submitTrade, config } = useApp();
   const [progress, setProgress] = useState(0);
   const [stage, setStage] = useState('');
   const [done, setDone] = useState(false);
@@ -83,10 +83,17 @@ export function FpesaAuto(): JSX.Element {
 
       {done && !best && (
         <div className="scan">
-          <div className="scan-stage">Not enough ticks yet.</div>
-          <button className="btn btn-primary btn-block" onClick={start}>
-            Scan again
-          </button>
+          {/* "Not enough ticks" was shown for every failure, including the
+              product being switched off — the one case where scanning again
+              can never help. The reason the server gave is used instead. */}
+          <div className="scan-stage">
+            {scanError ?? 'Not enough ticks yet.'}
+          </div>
+          {!scanError && (
+            <button className="btn btn-primary btn-block" onClick={start}>
+              Scan again
+            </button>
+          )}
         </div>
       )}
 
@@ -97,7 +104,16 @@ export function FpesaAuto(): JSX.Element {
             {side === 'EVEN' ? 'Even' : 'Odd'}
           </div>
           <div className="pick-pct tnum">{(scan?.conviction ?? 0).toFixed(1)}%</div>
-          <div className="pick-sub">Market quality</div>
+          {/* What this number is, said next to it. It describes the window
+              just measured; it is not the chance of the trade winning, which
+              is 50% before the spread on every market. */}
+          <div className="pick-sub">
+            landed {side === 'EVEN' ? 'even' : 'odd'} over the last{' '}
+            {best.samples.toLocaleString()} ticks
+          </div>
+          <div className="pick-note">
+            Digits are independent — this does not predict the next tick.
+          </div>
 
           <button
             className="btn btn-primary btn-block"

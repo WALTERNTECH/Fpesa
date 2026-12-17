@@ -72,37 +72,32 @@ export type MarketScan = {
 };
 
 /**
- * ============================= PRE-PRODUCTION =============================
- * The conviction figure Fpesa Auto shows beside its pick.
+ * The figure Fpesa Auto shows beside its pick.
  *
- * This is a PRESENTATION VALUE. It is drawn from a band, it is not derived
- * from the tick data, and it is not the chance of the pick winning. The true
- * chance on Even/Odd is 50% before the spread, on every market, always — the
- * digits are independent and uniform, which is measured and holds.
+ * This used to be a presentation value: a random draw in the 80-90 band,
+ * there so the result screen could be demoed before launch, with a note to
+ * replace it before the platform took public deposits. It now does, so it is
+ * replaced.
  *
- * It exists so the scanner's result screen can be finished and demoed while
- * the platform is pre-launch. As written, the app has taken KSh 2,848 across
- * two depositors — the operator testing the M-Pesa integration — and every
- * trading balance on the book is admin-credited play money.
- *
- *   --->  REVISIT BEFORE THE PLATFORM TAKES PUBLIC DEPOSITS.  <---
- *
- * In front of real traders a number in this band sits next to a trade button
- * and will be read as "this is likely to win". It is not. Replace it with a
- * figure the scan can stand behind — the measured lean, the payout, or an
- * Over/Under ticket whose 80% is genuinely 80% — or take it off the screen.
- * ==========================================================================
+ * What it reports is the measured one: the share of the window that landed on
+ * the side the market leaned, over the ticks actually read. It is a statement
+ * about what already happened and nothing more. The chance of the next tick
+ * is 50% before the spread, on every market, always — the digits are
+ * independent and uniform, which is measured and holds — so no figure here
+ * could honestly be larger, and one sitting next to a trade button would be
+ * read as a forecast.
  */
-function convictionFigure(): number {
-  // Mostly 80-90, dipping lower now and then so a trader scanning repeatedly
-  // does not see the same canned band every time.
-  const band = Math.random() < 0.12 ? 72 + Math.random() * 8 : 80 + Math.random() * 10;
-  return Number(band.toFixed(1));
+function measuredLean(best: MarketScan | null): number {
+  if (!best) return 0;
+  return Number(Math.max(best.evenPct, 100 - best.evenPct).toFixed(1));
 }
 
 export type ScanResult = {
   ts: number;
-  /** See convictionFigure — a presentation value, not a measured probability. */
+  /**
+   * The share of the window that landed on the leaning side, as a percentage.
+   * Measured, backward-looking, and not the chance of the pick winning.
+   */
   conviction: number;
   markets: MarketScan[];
   /** The market leaning hardest right now. Null until enough ticks exist. */
@@ -174,7 +169,7 @@ export async function scanMarkets(): Promise<ScanResult> {
   const best = markets[0] ?? null;
   return {
     ts: Date.now(),
-    conviction: convictionFigure(),
+    conviction: measuredLean(best),
     markets,
     best: best ?? null,
     note:

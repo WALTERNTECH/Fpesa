@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useApp } from '../store/app';
 import { usd, price as fmtPrice } from '../lib/format';
 import { lastDigit, marginUsed, unrealisedProfit } from '../lib/pnl';
@@ -37,6 +37,26 @@ function Countdown({ trade, now }: { trade: Trade; now: number }): JSX.Element {
 export function OpenPositions(): JSX.Element | null {
   const { openTrades, price, symbol, instruments, config, toUsd } = useApp();
   const [now, setNow] = useState(() => Date.now());
+  /**
+   * The running figure as it stood when the countdown reached zero.
+   *
+   * A position stays on screen for a few seconds after it expires, waiting to
+   * be settled. The running profit used to keep following the live price
+   * through that gap, so a trader watched it drift to a number that was never
+   * going to be paid — settlement uses the tick at expiry, not the tick when
+   * the sweep got to it. Freezing here is what makes the number they last saw
+   * the number they get.
+   */
+  const atExpiry = useRef<Map<string, number>>(new Map());
+
+  // Settled positions leave the list; their frozen figures should leave with
+  // them rather than accumulating for the life of the session.
+  useEffect(() => {
+    const open = new Set(openTrades.map((t) => t.id));
+    for (const id of atExpiry.current.keys()) {
+      if (!open.has(id)) atExpiry.current.delete(id);
+    }
+  }, [openTrades]);
 
   useEffect(() => {
     if (openTrades.length === 0) return;
@@ -76,7 +96,11 @@ export function OpenPositions(): JSX.Element | null {
         {openTrades.map((trade) => {
           const market = marketOf(trade.symbol);
           const spot = market.price;
-          const profit = unrealisedProfit(trade, spot, market.precision);
+          const expired = Date.parse(trade.expiresAt) <= now;
+          const live = unrealisedProfit(trade, spot, market.precision);
+          if (!expired) atExpiry.current.set(trade.id, live);
+          // Still moving while the countdown runs; held still once it stops.
+          const profit = expired ? (atExpiry.current.get(trade.id) ?? live) : live;
           const used = marginUsed(trade, spot, market.precision);
           const digital = trade.tradeType === 'DIGITAL';
           const overUnder =
@@ -100,6 +124,7 @@ export function OpenPositions(): JSX.Element | null {
               className={'position ' + (trade.direction === 'BUY' ? 'buy' : 'sell')}
             >
               <Countdown trade={trade} now={now} />
+              {expired && <span className="settling">Settling…</span>}
 
               <div className="meta">
                 <div className="dir">

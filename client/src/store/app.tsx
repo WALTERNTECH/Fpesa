@@ -112,6 +112,7 @@ type AppValue = {
   scan: ScanReport | null;
   scanBusy: boolean;
   runScan: () => Promise<void>;
+  scanError: string | null;
   tradeBusy: Direction | null;
   tradeError: string | null;
   setTradeError: (message: string | null) => void;
@@ -233,6 +234,7 @@ export function AppProvider({ children }: { children: ReactNode }): JSX.Element 
   const [digitMarket, setDigitMarket] = useState<DigitMarket>('EVEN_ODD');
   const [scan, setScan] = useState<ScanReport | null>(null);
   const [scanBusy, setScanBusy] = useState(false);
+  const [scanError, setScanError] = useState<string | null>(null);
   const [tradeBusy, setTradeBusy] = useState<Direction | null>(null);
   const [tradeError, setTradeError] = useState<string | null>(null);
   const [desk, setDesk] = useState<DeskState>(DEFAULT_CONFIG.desk);
@@ -816,10 +818,14 @@ export function AppProvider({ children }: { children: ReactNode }): JSX.Element 
      server's digit-scan service for why there is nothing here to predict. */
   const runScan = useCallback(async () => {
     setScanBusy(true);
+    setScanError(null);
     try {
       setScan(await api.get<ScanReport>('/trades/digits/scan'));
-    } catch {
-      // Leave the previous reading up rather than blanking it on one bad fetch.
+    } catch (err) {
+      // The previous reading stays up, but the reason is kept rather than
+      // dropped: every failure used to surface as "not enough ticks yet",
+      // which was the one explanation that was usually wrong.
+      setScanError(err instanceof Error ? err.message : 'The scan could not run.');
     } finally {
       setScanBusy(false);
     }
@@ -1030,6 +1036,7 @@ export function AppProvider({ children }: { children: ReactNode }): JSX.Element 
       scan,
       scanBusy,
       runScan,
+      scanError,
       tradeBusy,
       tradeError,
       setTradeError,

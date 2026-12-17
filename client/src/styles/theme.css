@@ -2709,3 +2709,19 @@ ul, ol { margin: 0; padding: 0; list-style: none; }
 @media (max-width: 380px) {
   .pass-plans { grid-template-columns: 1fr; }
 }
+
+.pick-note {
+  margin-top: 10px;
+  font-size: 12px;
+  line-height: 1.45;
+  opacity: 0.68;
+  text-align: center;
+}
+
+.settling {
+  font-size: 10.5px;
+  letter-spacing: 0.02em;
+  color: var(--subtle);
+  margin-left: 6px;
+  white-space: nowrap;
+}

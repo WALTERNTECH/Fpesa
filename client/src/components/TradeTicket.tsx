@@ -20,10 +20,11 @@ export function TradeTicket(): JSX.Element {
     stake, setStake, duration, setDuration,
     tradeBusy, tradeError, setTradeError, stakeIssue, canTrade, submitTrade, desk,
     stakeCeiling, toUsd,
-    digit, setDigit, digitsQuote, digitMarket, setDigitMarket,
+    digit, setDigit, digitsQuote, digitMarket, setDigitMarket, multiplier,
   } = useApp();
 
-  const isDigits = config.digitsEnabled;
+  const isRiseFall = digitMarket === 'RISE_FALL';
+  const isDigits = config.digitsEnabled && !isRiseFall;
   const isEvenOdd = digitMarket === 'EVEN_ODD';
 
   const stakeAmount = Number(stake);
@@ -59,17 +60,27 @@ export function TradeTicket(): JSX.Element {
   return (
     <section className="ticket">
       {/* What you are trading. */}
-      {isDigits && (
-        <div className="tk-type" role="group" aria-label="Trade type">
-          <button aria-pressed={isEvenOdd} onClick={() => setDigitMarket('EVEN_ODD')}>
+      {config.digitsEnabled ? (
+        <div className="tk-type three" role="group" aria-label="Trade type">
+          <button
+            aria-pressed={digitMarket === 'EVEN_ODD'}
+            onClick={() => setDigitMarket('EVEN_ODD')}
+          >
             Even / Odd
           </button>
-          <button aria-pressed={!isEvenOdd} onClick={() => setDigitMarket('OVER_UNDER')}>
+          <button
+            aria-pressed={digitMarket === 'OVER_UNDER'}
+            onClick={() => setDigitMarket('OVER_UNDER')}
+          >
             Over / Under
           </button>
+          <button aria-pressed={isRiseFall} onClick={() => setDigitMarket('RISE_FALL')}>
+            Rise / Fall
+          </button>
         </div>
+      ) : (
+        <div className="tk-type one"><span>{typeLabel}</span></div>
       )}
-      {!isDigits && <div className="tk-type one"><span>{typeLabel}</span></div>}
 
       {/* For how long. */}
       <div className="tk-field">
@@ -180,15 +191,21 @@ export function TradeTicket(): JSX.Element {
       ) : (
         <div className="tk-actions">
           <div className="tk-side">
+            <span className="tk-payout">Target {usd(validStake * config.maxProfitMultiple)}</span>
             <button className="tk-go up" disabled={blocked} onClick={() => void submitTrade('BUY')}>
               <span className="n">Rise</span>
-              <span className="p">{tradeBusy === 'BUY' ? 'Placing…' : ''}</span>
+              <span className="p tnum">
+                {tradeBusy === 'BUY' ? 'Placing…' : '×' + Math.round(multiplier)}
+              </span>
             </button>
           </div>
           <div className="tk-side">
+            <span className="tk-payout">Target {usd(validStake * config.maxProfitMultiple)}</span>
             <button className="tk-go down" disabled={blocked} onClick={() => void submitTrade('SELL')}>
               <span className="n">Fall</span>
-              <span className="p">{tradeBusy === 'SELL' ? 'Placing…' : ''}</span>
+              <span className="p tnum">
+                {tradeBusy === 'SELL' ? 'Placing…' : '×' + Math.round(multiplier)}
+              </span>
             </button>
           </div>
         </div>

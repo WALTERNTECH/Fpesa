@@ -854,7 +854,10 @@ export function AppProvider({ children }: { children: ReactNode }): JSX.Element 
     };
   }, [digitalOn, symbol, duration, user?.promoEdge]);
 
-  const digitsOn = config.digitsEnabled;
+  // Rise/Fall is a scaled position, so the digit products must stand down
+  // for it even while they are switched on platform-wide. Without this the
+  // ticket could show the product and never be able to place it.
+  const digitsOn = config.digitsEnabled && digitMarket !== 'RISE_FALL';
   useEffect(() => {
     if (!digitsOn) {
       setDigitsQuote(null);

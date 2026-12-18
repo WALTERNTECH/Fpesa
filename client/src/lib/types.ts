@@ -30,7 +30,14 @@ export type TradeType =
   | 'DIGITS_OVER' | 'DIGITS_UNDER' | 'DIGITS_EVEN' | 'DIGITS_ODD';
 
 /** Which digit market the ticket is on. */
-export type DigitMarket = 'EVEN_ODD' | 'OVER_UNDER';
+/**
+ * Which product the ticket is on.
+ *
+ * Rise/Fall is not a digit market, but it belongs in the same switch because
+ * it is the same choice to the trader: what am I trading. It is the only one
+ * of the three whose position has a value between winning and losing.
+ */
+export type DigitMarket = 'EVEN_ODD' | 'OVER_UNDER' | 'RISE_FALL';
 
 /** The ticket Fpesa Auto offers, with odds that are arithmetic not estimate. */
 export type AutoTicket = {

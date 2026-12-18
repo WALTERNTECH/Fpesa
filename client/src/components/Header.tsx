@@ -1,16 +1,8 @@
-import { useEffect, useRef, useState } from 'react';
+import { useState } from 'react';
 import { useApp } from '../store/app';
-import { useInstall } from '../lib/pwa';
-import { usd, price as fmtPrice, displayPhone, initials } from '../lib/format';
-import {
-  BrandMark,
-  IconArrowDown,
-  IconArrowUp,
-  IconChevron,
-  IconDownload,
-  IconLogout,
-  IconRefresh,
-} from './Icons';
+import { usd, price as fmtPrice, initials } from '../lib/format';
+import { AccountDrawer } from './AccountDrawer';
+import { BrandMark, IconArrowDown, IconArrowUp, IconMenu } from './Icons';
 
 export function Brand(): JSX.Element {
   return (
@@ -26,44 +18,15 @@ export function Brand(): JSX.Element {
 }
 
 export function Header(): JSX.Element {
-  const {
-    user, quote, price, tickDir, accountMode, setAccountMode,
-    openModal, logout, resetDemo, config, toUsd,
-  } = useApp();
-  const { available: canInstall, canPrompt, install } = useInstall();
-  const [menuOpen, setMenuOpen] = useState(false);
-  const menuRef = useRef<HTMLDivElement>(null);
+  const { user, quote, price, tickDir, accountMode, openModal, config, toUsd } = useApp();
+  const [drawerOpen, setDrawerOpen] = useState(false);
 
-  useEffect(() => {
-    if (!menuOpen) return;
-    const onDown = (e: MouseEvent): void => {
-      if (menuRef.current && !menuRef.current.contains(e.target as Node)) setMenuOpen(false);
-    };
-    const onKey = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape') setMenuOpen(false);
-    };
-    document.addEventListener('mousedown', onDown);
-    document.addEventListener('keydown', onKey);
-    return () => {
-      document.removeEventListener('mousedown', onDown);
-      document.removeEventListener('keydown', onKey);
-    };
-  }, [menuOpen]);
 
   const change = quote ? price - quote.dayOpen : 0;
   const changePct = quote && quote.dayOpen ? (change / quote.dayOpen) * 100 : 0;
   const up = change >= 0;
   const balance = user ? (accountMode === 'demo' ? user.demoBalance : user.realBalance) : 0;
 
-  const onInstall = async (): Promise<void> => {
-    setMenuOpen(false);
-    if (canPrompt) {
-      await install();
-      return;
-    }
-    // iOS has no prompt API; scroll the sheet with the manual steps into view.
-    document.querySelector('.install-sheet')?.scrollIntoView({ block: 'center' });
-  };
 
   return (
     <header className="header">
@@ -95,98 +58,19 @@ export function Header(): JSX.Element {
             </>
           ) : (
             <>
-              <div className="pos-rel" ref={menuRef}>
               <button
                 className="acct-btn"
-                onClick={() => setMenuOpen((v) => !v)}
-                aria-expanded={menuOpen}
-                aria-haspopup="menu"
+                onClick={() => setDrawerOpen(true)}
+                aria-haspopup="dialog"
+                aria-label="Account menu"
               >
                 <span className="avatar self">{initials(user.username)}</span>
                 <span className="acct-meta">
                   <span className="bal tnum">{usd(toUsd(balance))}</span>
                   <span className="who">{accountMode === 'demo' ? 'Demo' : 'Live'}</span>
                 </span>
-                <IconChevron size={14} />
+                <IconMenu size={18} />
               </button>
-
-              {menuOpen && (
-                <div className="menu" role="menu">
-                  <div className="menu-head">
-                    <div className="n">{user.username}</div>
-                    <div className="p">{displayPhone(user.phone)}</div>
-                  </div>
-
-                  <button
-                    role="menuitem"
-                    onClick={() => {
-                      setAccountMode(accountMode === 'demo' ? 'real' : 'demo');
-                      setMenuOpen(false);
-                    }}
-                  >
-                    <IconRefresh size={15} />
-                    Switch to {accountMode === 'demo' ? 'live' : 'demo'}
-                  </button>
-                  <button
-                    role="menuitem"
-                    onClick={() => {
-                      openModal('deposit');
-                      setMenuOpen(false);
-                    }}
-                  >
-                    <IconArrowDown size={15} />
-                    Deposit
-                  </button>
-                  <button
-                    role="menuitem"
-                    onClick={() => {
-                      openModal('withdraw');
-                      setMenuOpen(false);
-                    }}
-                  >
-                    <IconArrowUp size={15} />
-                    Withdraw
-                  </button>
-                  <button
-                    role="menuitem"
-                    onClick={() => {
-                      void resetDemo();
-                      setMenuOpen(false);
-                    }}
-                  >
-                    <IconRefresh size={15} />
-                    Reset demo balance
-                  </button>
-
-                  {canInstall && (
-                    <>
-                      <div className="menu-sep" />
-                      <button
-                        role="menuitem"
-                        className="accent"
-                        onClick={() => void onInstall()}
-                      >
-                        <IconDownload size={15} />
-                        Install app
-                      </button>
-                    </>
-                  )}
-
-                  <div className="menu-sep" />
-                  <button
-                    role="menuitem"
-                    className="danger"
-                    onClick={() => {
-                      void logout();
-                      setMenuOpen(false);
-                    }}
-                  >
-                    <IconLogout size={15} />
-                    Log out
-                  </button>
-                </div>
-              )}
-              </div>
             </>
           )}
         </div>
@@ -207,6 +91,7 @@ export function Header(): JSX.Element {
           </button>
         </div>
       )}
+      {drawerOpen && <AccountDrawer onClose={() => setDrawerOpen(false)} />}
     </header>
   );
 }

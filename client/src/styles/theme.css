@@ -2725,3 +2725,289 @@ ul, ol { margin: 0; padding: 0; list-style: none; }
   margin-left: 6px;
   white-space: nowrap;
 }
+
+/* ===========================================================================
+   Touch behaviour
+   ---------------------------------------------------------------------------
+   A browser waits after a tap to see whether a second one follows, and treats
+   the pair as a zoom. On a page of small controls that are meant to be tapped
+   in quick succession — stake up, stake up, duration, trade — that reads as
+   the app zooming at random, and it was happening on every control here:
+   nothing in the stylesheet set touch-action, so all thirty-five of them took
+   the default.
+
+   manipulation keeps panning and pinch-zoom, which are deliberate, and drops
+   only the double-tap gesture.
+   ========================================================================= */
+button,
+a,
+label,
+summary,
+[role='button'],
+[role='tab'],
+[role='menuitem'],
+input[type='button'],
+input[type='submit'],
+input[type='checkbox'],
+input[type='radio'],
+select {
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* ===========================================================================
+   One scroller per sheet
+   ---------------------------------------------------------------------------
+   The overlay and the sheet inside it were both scrollable. Nested scrollers
+   with the sheet anchored to the bottom are what made parts of the app refuse
+   to scroll: a drag starting inside the sheet could be taken by the overlay
+   instead, which has nowhere to go, so the gesture did nothing and the rest of
+   the panel stayed out of reach.
+
+   The overlay now just positions; the sheet scrolls, and contains its own
+   overscroll so a flick that reaches the end does not scroll the page behind.
+   ========================================================================= */
+.overlay {
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
+.modal {
+  /* dvh tracks the viewport as the browser's own bars come and go. vh does
+     not, so a 94vh sheet on a phone was taller than the space it had, putting
+     its last rows — and on the wallet sheet, the confirm button — under the
+     chrome where nothing could reach them. */
+  max-height: 92dvh;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+}
+
+/* Long lists inside a sheet scroll as one body rather than fighting it. */
+.modal-body {
+  overscroll-behavior: contain;
+}
+
+/* ===========================================================================
+   Account drawer
+   ---------------------------------------------------------------------------
+   The account used to live in a dropdown hanging off the header, which on a
+   phone meant a narrow column of items over the chart with the balance as its
+   only figure. A drawer has room to state the account properly: who it
+   belongs to, what the money is doing, and the way into the statement.
+   ========================================================================= */
+.drawer-wrap {
+  position: fixed;
+  inset: 0;
+  z-index: 120;
+  display: flex;
+  justify-content: flex-end;
+  background: rgba(10, 13, 20, 0.45);
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
+  animation: fade 0.18s var(--ease);
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+.drawer {
+  width: min(360px, 88vw);
+  height: 100dvh;
+  background: var(--white);
+  box-shadow: var(--shadow-lg);
+  display: flex;
+  flex-direction: column;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  padding-bottom: var(--safe-b);
+  animation: drawer-in 0.24s var(--ease);
+}
+@keyframes drawer-in {
+  from { transform: translateX(16px); opacity: 0.4; }
+  to   { transform: translateX(0);    opacity: 1; }
+}
+.drawer-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 14px 14px 10px;
+  border-bottom: 1px solid var(--line);
+}
+.drawer-brand { display: inline-flex; align-items: center; gap: 8px; font-weight: 700; }
+
+.drawer-id {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  align-items: center;
+  gap: 10px;
+  padding: 14px;
+}
+.drawer-id .n { font-weight: 650; font-size: 15px; }
+.drawer-id .p { color: var(--muted); font-size: 12.5px; }
+.avatar.self.lg { width: 40px; height: 40px; font-size: 14px; }
+.mode-tag {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+  padding: 4px 8px;
+  border-radius: 999px;
+}
+.mode-tag.demo { background: var(--surface-2); color: var(--muted); }
+.mode-tag.real { background: var(--up-soft); color: var(--up); }
+
+/* Equity leads because it is the figure that answers "what is this account
+   worth right now" — balance alone understates it whenever a trade is open,
+   since the stake has already left the balance. */
+.drawer-equity {
+  margin: 0 14px 10px;
+  padding: 14px;
+  border-radius: var(--r-lg);
+  background: var(--blue-soft);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.drawer-equity .k { font-size: 12px; font-weight: 600; color: var(--blue); }
+.drawer-equity .v { font-size: 26px; font-weight: 700; letter-spacing: -0.02em; }
+
+.drawer-figs {
+  margin: 0 14px 14px;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 1px;
+  background: var(--line);
+  border: 1px solid var(--line);
+  border-radius: var(--r);
+  overflow: hidden;
+}
+.drawer-figs > div { background: var(--white); padding: 10px 12px; }
+.drawer-figs dt { font-size: 11.5px; color: var(--muted); margin-bottom: 2px; }
+.drawer-figs dd { margin: 0; font-size: 15px; font-weight: 650; }
+.drawer-figs dd.up { color: var(--up); }
+.drawer-figs dd.down { color: var(--down); }
+
+.drawer-nav { display: flex; flex-direction: column; padding: 0 8px; }
+.drawer-nav button {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 12px 10px;
+  border: 0;
+  background: none;
+  font: inherit;
+  font-weight: 550;
+  color: var(--ink-2);
+  text-align: left;
+  border-radius: var(--r-sm);
+  cursor: pointer;
+}
+.drawer-nav button:active { background: var(--surface-2); }
+.drawer-nav button.accent { color: var(--blue); }
+.drawer-nav button.danger { color: var(--down); }
+
+.drawer-guest { padding: 14px; display: flex; flex-direction: column; gap: 10px; }
+
+.drawer-foot {
+  margin-top: auto;
+  padding: 14px;
+  border-top: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 11.5px;
+}
+
+/* ===========================================================================
+   Statement
+   ========================================================================= */
+.stmt-tabs {
+  display: flex;
+  gap: 4px;
+  padding: 4px;
+  margin-bottom: 14px;
+  background: var(--surface-sunk);
+  border-radius: var(--r);
+}
+.stmt-tab {
+  flex: 1;
+  padding: 9px 6px;
+  border: 0;
+  background: none;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--muted);
+  border-radius: var(--r-sm);
+  cursor: pointer;
+}
+.stmt-tab.on {
+  background: var(--white);
+  color: var(--ink);
+  box-shadow: var(--shadow-sm);
+}
+
+.stmt-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 12px;
+}
+.stmt-total { display: flex; flex-direction: column; }
+.stmt-total .k { font-size: 12px; color: var(--muted); }
+.stmt-total .v { font-size: 22px; font-weight: 700; letter-spacing: -0.02em; }
+.stmt-total .v.up { color: var(--up); }
+.stmt-total .v.down { color: var(--down); }
+
+.stmt-day { margin-bottom: 14px; }
+.stmt-day-head {
+  display: flex;
+  justify-content: space-between;
+  font-size: 11.5px;
+  font-weight: 650;
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  padding: 6px 2px;
+  border-bottom: 1px solid var(--line);
+  margin-bottom: 6px;
+}
+.stmt-row {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 10px;
+  padding: 10px 2px;
+  border-bottom: 1px solid var(--line);
+}
+.stmt-row:last-child { border-bottom: 0; }
+.stmt-ico {
+  width: 32px;
+  height: 32px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+}
+.stmt-ico.in { background: var(--up-soft); color: var(--up); }
+.stmt-ico.out { background: var(--blue-soft); color: var(--blue); }
+.stmt-main { min-width: 0; }
+.stmt-line { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+.stmt-line.sub { margin-top: 2px; font-size: 12px; color: var(--muted); }
+.stmt-what { font-weight: 600; font-size: 14px; }
+.stmt-amt { font-weight: 700; font-size: 14.5px; }
+.stmt-amt.up { color: var(--up); }
+.stmt-amt.down { color: var(--down); }
+.stmt-ref { margin-top: 3px; font-size: 11.5px; color: var(--subtle); font-variant-numeric: tabular-nums; }
+.stmt-ref.why { color: var(--down); }
+
+.pill {
+  font-size: 11px;
+  font-weight: 650;
+  padding: 2px 8px;
+  border-radius: 999px;
+  white-space: nowrap;
+}
+.pill.ok { background: var(--up-soft); color: var(--up); }
+.pill.wait { background: var(--surface-2); color: var(--muted); }
+.pill.bad { background: var(--down-soft); color: var(--down); }
+
+.pad { padding: 18px 2px; }

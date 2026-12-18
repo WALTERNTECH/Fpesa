@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { api } from '../lib/api';
 import { useApp } from '../store/app';
 import { usd } from '../lib/format';
+import { Skeleton } from './Skeleton';
 import type { HistoryResponse, Trade } from '../lib/types';
 
 type Period = 'day' | 'month' | 'all';
@@ -132,20 +133,10 @@ export function TradeHistory(): JSX.Element {
 
   if (!user) {
     return (
-      <section className="card history" id="history">
-        <div className="card-head">
-          <div className="section-title">
-            <span className="dot" />
-            Trading history
-          </div>
-        </div>
-        <div className="card-body empty-state">
-          <p>Your trades, results and running totals are recorded here.</p>
-          <button className="btn btn-primary" onClick={() => openModal('login')}>
-            Log in to view
-          </button>
-        </div>
-      </section>
+      <div className="mt-empty">
+        <p>Empty history</p>
+        <button className="btn btn-primary" onClick={() => openModal('login')}>Log in</button>
+      </div>
     );
   }
 
@@ -153,205 +144,135 @@ export function TradeHistory(): JSX.Element {
   const life = data?.lifetime;
 
   return (
-    <section className="card history" id="history">
-      <div className="card-head">
-        <div className="section-title">
-          <span className="dot" />
-          Trading history
-        </div>
-        <span className="eyebrow">{accountMode === 'demo' ? 'Demo' : 'Live'}</span>
-      </div>
-
-      <div className="card-body">
-        {/* ------------------------------------------------------- summary */}
-        <div className="hist-tiles">
-          <div className="ht">
-            <span className="k">Net profit / loss</span>
-            <span className={'v tnum ' + ((w?.netProfit ?? 0) >= 0 ? 'up' : 'down')}>
-              {w ? signed(w.netProfit) : '—'}
-            </span>
-          </div>
-          <div className="ht">
-            <span className="k">Trades</span>
-            <span className="v tnum">{w?.trades ?? 0}</span>
-          </div>
-          <div className="ht">
-            <span className="k">Won / lost</span>
-            <span className="v tnum">
-              {w ? w.wins + ' / ' + w.losses : '—'}
-            </span>
-          </div>
-          <div className="ht">
-            <span className="k">Win rate</span>
-            <span className="v tnum">{w ? w.winRate.toFixed(1) + '%' : '—'}</span>
-          </div>
-          <div className="ht">
-            <span className="k">Staked</span>
-            <span className="v tnum">{w ? money(w.volume) : '—'}</span>
-          </div>
-          <div className="ht">
-            <span className="k">Best / worst</span>
-            <span className="v tnum small">
-              {w ? signed(w.best) + ' / ' + signed(w.worst) : '—'}
-            </span>
-          </div>
+    <div className="mt-pane">
+      {/* Filters above the record, the way a terminal puts them: the period
+          you are looking at is part of reading the numbers. */}
+      <div className="mt-filters">
+        <div className="mt-seg" role="group" aria-label="Period">
+          <button aria-pressed={period === 'day'} onClick={() => setPeriod('day')}>Day</button>
+          <button aria-pressed={period === 'month'} onClick={() => setPeriod('month')}>Month</button>
+          <button aria-pressed={period === 'all'} onClick={() => setPeriod('all')}>All</button>
         </div>
 
-        {/* -------------------------------------------------------- filters */}
-        <div className="hist-filters">
-          <div className="seg compact" role="group" aria-label="Period">
-            <button aria-pressed={period === 'day'} onClick={() => setPeriod('day')}>
-              Day
-            </button>
-            <button aria-pressed={period === 'month'} onClick={() => setPeriod('month')}>
-              Month
-            </button>
-            <button aria-pressed={period === 'all'} onClick={() => setPeriod('all')}>
-              All
-            </button>
-          </div>
-
-          {period === 'day' && (
-            <input
-              type="date"
-              className="hist-input"
-              value={day}
-              max={dayKey(new Date())}
-              onChange={(e) => setDay(e.target.value)}
-              aria-label="Day"
-            />
-          )}
-          {period === 'month' && (
-            <input
-              type="month"
-              className="hist-input"
-              value={month}
-              max={monthKey(new Date())}
-              onChange={(e) => setMonth(e.target.value)}
-              aria-label="Month"
-            />
-          )}
-
-          <select
-            className="hist-input"
-            value={symbol}
-            onChange={(e) => setSymbol(e.target.value)}
-            aria-label="Market"
-          >
-            <option value="">All markets</option>
-            {instruments.map((i) => (
-              <option key={i.symbol} value={i.symbol}>
-                {i.symbol}
-              </option>
-            ))}
-          </select>
-        </div>
-
-        {/* --------------------------------------------------------- ledger */}
-        {loading && <div className="hist-note">Loading…</div>}
-        {error && <div className="hist-note error">{error}</div>}
-        {!loading && !error && groups.length === 0 && (
-          <div className="hist-note">No trades closed in this period.</div>
+        {period === 'day' && (
+          <input
+            type="date"
+            className="mt-input"
+            value={day}
+            max={dayKey(new Date())}
+            onChange={(e) => setDay(e.target.value)}
+            aria-label="Day"
+          />
+        )}
+        {period === 'month' && (
+          <input
+            type="month"
+            className="mt-input"
+            value={month}
+            max={monthKey(new Date())}
+            onChange={(e) => setMonth(e.target.value)}
+            aria-label="Month"
+          />
         )}
 
-        <div className="hist-days">
-          {groups.map(([key, rows]) => {
-            const dayNet = rows.reduce((sum, t) => sum + (t.profit ?? 0), 0);
-            return (
-              <div className="hist-day" key={key}>
-                <div className="hd-head">
-                  <span className="hd-date">{dayLabel(key)}</span>
-                  <span className="hd-meta">
-                    {rows.length} trade{rows.length === 1 ? '' : 's'}
-                  </span>
-                  <span className={'hd-net tnum ' + (dayNet >= 0 ? 'up' : 'down')}>
-                    {signed(dayNet)}
-                  </span>
-                </div>
-
-                <div className="hd-rows">
-                  {rows.map((t) => {
-                    const profit = t.profit ?? 0;
-                    const won = t.status === 'WON';
-                    const lost = t.status === 'LOST';
-                    return (
-                      <div className="hr" key={t.id}>
-                        <span className="hr-time tnum">{clockOf(t.settledAt)}</span>
-                        <span className={'hr-side ' + (t.direction === 'BUY' ? 'buy' : 'sell')}>
-                          {t.direction}
-                        </span>
-                        <span className="hr-mkt">
-                          <span className="s">{t.symbol}</span>
-                          {/* Which product settled this row. Without it a
-                              digital and a scaled trade look identical here,
-                              and they are paid on completely different terms. */}
-                          <span className="d">
-                            {t.durationSec}s
-                            {t.tradeType === 'DIGITAL' && ' · fixed'}
-                            {t.tradeType === 'DIGITS_OVER' && ' · over ' + (t.barrierPrice ?? '')}
-                            {t.tradeType === 'DIGITS_UNDER' && ' · under ' + (t.barrierPrice ?? '')}
-                          </span>
-                        </span>
-                        <span className="hr-px tnum">
-                          {t.entryPrice}
-                          <span className="arrow">→</span>
-                          {t.exitPrice ?? '—'}
-                        </span>
-                        <span className="hr-stake tnum">{money(t.stake)}</span>
-                        <span
-                          className={
-                            'hr-pnl tnum ' + (won ? 'up' : lost ? 'down' : 'flat')
-                          }
-                        >
-                          {signed(profit)}
-                          {t.closeReason === 'STOP_OUT' && <em title="Stopped out">SO</em>}
-                          {t.closeReason === 'TAKE_PROFIT' && <em title="Max profit">TP</em>}
-                        </span>
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-            );
-          })}
-        </div>
-
-        {/* ------------------------------------------------------- lifetime */}
-        {accountMode === 'real' && life && (
-          <div className="hist-life">
-            <div className="hl-title">Lifetime, live account</div>
-            <div className="hl-grid">
-              <div>
-                <span className="k">Deposited</span>
-                <span className="v tnum">{money(life.deposits)}</span>
-              </div>
-              <div>
-                <span className="k">Withdrawn</span>
-                <span className="v tnum">{money(life.withdrawals)}</span>
-              </div>
-              <div>
-                <span className="k">Balance now</span>
-                <span className="v tnum">{money(life.balance)}</span>
-              </div>
-              <div>
-                <span className="k">Trades</span>
-                <span className="v tnum">{life.trades}</span>
-              </div>
-            </div>
-            <div className="hl-bottom">
-              <span className="k">Against everything paid in</span>
-              <span className={'v tnum ' + (life.netVsDeposits >= 0 ? 'up' : 'down')}>
-                {signed(life.netVsDeposits)}
-              </span>
-            </div>
-            {life.adjustments !== 0 && (
-              <div className="hl-note">
-                Includes {signed(life.adjustments)} in manual adjustments made by support.
-              </div>
-            )}
-          </div>
-        )}
+        <select
+          className="mt-input"
+          value={symbol}
+          onChange={(e) => setSymbol(e.target.value)}
+          aria-label="Market"
+        >
+          <option value="">All symbols</option>
+          {instruments.map((i) => (
+            <option key={i.symbol} value={i.symbol}>{i.symbol}</option>
+          ))}
+        </select>
       </div>
-    </section>
+
+      <div className="mt-totals">
+        <div>
+          <span className="k">Profit</span>
+          <span className={'v tnum ' + ((w?.netProfit ?? 0) >= 0 ? 'up' : 'down')}>
+            {w ? signed(w.netProfit) : '—'}
+          </span>
+        </div>
+        <div>
+          <span className="k">Trades</span>
+          <span className="v tnum">{w?.trades ?? 0}</span>
+        </div>
+        <div>
+          <span className="k">Won</span>
+          <span className="v tnum">{w ? w.wins + '/' + w.losses : '—'}</span>
+        </div>
+        <div>
+          <span className="k">Volume</span>
+          <span className="v tnum">{w ? money(w.volume) : '—'}</span>
+        </div>
+      </div>
+
+      {loading && <Skeleton rows={6} />}
+      {error && <div className="mt-note error">{error}</div>}
+      {!loading && !error && groups.length === 0 && (
+        <div className="mt-empty"><p>Empty history</p></div>
+      )}
+
+      {groups.map(([key, rows]) => {
+        const dayNet = rows.reduce((sum, r) => sum + (r.profit ?? 0), 0);
+        return (
+          <section className="mt-day" key={key}>
+            <header className="mt-day-head">
+              <span>{dayLabel(key)}</span>
+              <span className={'tnum ' + (dayNet >= 0 ? 'up' : 'down')}>{signed(dayNet)}</span>
+            </header>
+
+            {rows.map((r) => {
+              const profit = r.profit ?? 0;
+              const won = r.status === 'WON';
+              const lost = r.status === 'LOST';
+              const what =
+                r.tradeType === 'DIGITS_OVER'
+                  ? 'over ' + (r.barrierPrice ?? '')
+                  : r.tradeType === 'DIGITS_UNDER'
+                    ? 'under ' + (r.barrierPrice ?? '')
+                    : r.direction.toLowerCase();
+              return (
+                <article className="mt-row" key={r.id}>
+                  <div className="mt-r1">
+                    <span className="mt-sym">{r.symbol}</span>
+                    <span className={'mt-side ' + (r.direction === 'BUY' ? 'buy' : 'sell')}>{what}</span>
+                    <span className="mt-stake tnum">{money(r.stake)}</span>
+                    <span className={'mt-pnl tnum ' + (won ? 'up' : lost ? 'down' : 'flat')}>
+                      {signed(profit)}
+                    </span>
+                  </div>
+                  <div className="mt-r2">
+                    <span className="tnum">{clockOf(r.settledAt)}</span>
+                    <span className="tnum">{r.entryPrice} → {r.exitPrice ?? '—'}</span>
+                    <span className="tnum">{r.durationSec}s</span>
+                  </div>
+                </article>
+              );
+            })}
+          </section>
+        );
+      })}
+
+      {accountMode === 'real' && life && (
+        <div className="mt-life">
+          <div className="mt-life-head">Lifetime</div>
+          <div className="mt-life-grid">
+            <div><span className="k">Deposited</span><span className="v tnum">{money(life.deposits)}</span></div>
+            <div><span className="k">Withdrawn</span><span className="v tnum">{money(life.withdrawals)}</span></div>
+            <div><span className="k">Balance</span><span className="v tnum">{money(life.balance)}</span></div>
+            <div><span className="k">Trades</span><span className="v tnum">{life.trades}</span></div>
+          </div>
+          <div className="mt-life-net">
+            <span className="k">Against everything paid in</span>
+            <span className={'v tnum ' + (life.netVsDeposits >= 0 ? 'up' : 'down')}>
+              {signed(life.netVsDeposits)}
+            </span>
+          </div>
+        </div>
+      )}
+    </div>
   );
 }

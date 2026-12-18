@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { useApp } from '../store/app';
+import { useApp, useTick } from '../store/app';
 import { usd, price as fmtPrice } from '../lib/format';
 import { lastDigit, marginUsed, unrealisedProfit } from '../lib/pnl';
 import type { Trade } from '../lib/types';
@@ -35,7 +35,8 @@ function Countdown({ trade, now }: { trade: Trade; now: number }): JSX.Element {
 }
 
 export function OpenPositions(): JSX.Element | null {
-  const { openTrades, price, symbol, instruments, config, toUsd } = useApp();
+  const { openTrades, symbol, instruments, config, toUsd } = useApp();
+  const { price } = useTick();
   const [now, setNow] = useState(() => Date.now());
   /**
    * The running figure as it stood when the countdown reached zero.

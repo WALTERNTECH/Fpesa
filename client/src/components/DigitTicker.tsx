@@ -1,5 +1,5 @@
 import { useMemo } from 'react';
-import { useApp } from '../store/app';
+import { useApp, useTick } from '../store/app';
 
 const R = 16;
 const C = 2 * Math.PI * R;
@@ -18,7 +18,8 @@ const C = 2 * Math.PI * R;
  * its digit at either end of the row.
  */
 export function DigitTicker(): JSX.Element | null {
-  const { digitHistory, config } = useApp();
+  const {  config } = useApp();
+  const { digitHistory } = useTick();
   // Changes on every tick, so the arriving ring remounts its flare and replays.
   const beat = digitHistory.length;
 

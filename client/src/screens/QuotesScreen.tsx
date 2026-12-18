@@ -1,4 +1,4 @@
-import { useApp } from '../store/app';
+import { useApp, useTick } from '../store/app';
 import type { Screen } from '../lib/screens';
 
 type Props = { onGo: (s: Screen) => void };
@@ -17,7 +17,8 @@ type Props = { onGo: (s: Screen) => void };
  * letting a bigger number imply a better market.
  */
 export function QuotesScreen({ onGo }: Props): JSX.Element {
-  const { instruments, config, symbol, setSymbol, price, connected } = useApp();
+  const { instruments, config, symbol, setSymbol } = useApp();
+  const { price } = useTick();
 
   const markets = instruments.length
     ? instruments
@@ -65,12 +66,6 @@ export function QuotesScreen({ onGo }: Props): JSX.Element {
         })}
       </ul>
 
-      <p className="q-note">
-        <span className={'feed-dot' + (connected ? '' : ' stale')} />
-        {connected
-          ? 'These differ in pace, not in odds — every market pays the same for the same ticket.'
-          : 'Reconnecting to the market feed…'}
-      </p>
     </div>
   );
 }

@@ -24,13 +24,13 @@ export function HistoryScreen(): JSX.Element {
 
   return (
     <div className="screen history-screen">
-      <div className="h-tabs" role="tablist" aria-label="Record">
+      <div className="mt-tabs" role="tablist" aria-label="Record">
         {TABS.map((t) => (
           <button
             key={t.id}
             role="tab"
             aria-selected={tab === t.id}
-            className={'h-tab' + (tab === t.id ? ' on' : '')}
+            className={'mt-tab' + (tab === t.id ? ' on' : '')}
             onClick={() => setTab(t.id)}
           >
             {t.label}
@@ -38,7 +38,7 @@ export function HistoryScreen(): JSX.Element {
         ))}
       </div>
 
-      <div className="h-body">
+      <div className="mt-body">
         {tab === 'trades' && <TradeHistory />}
         {tab === 'deposits' && <FundingHistory kind="DEPOSIT" />}
         {tab === 'withdrawals' && <FundingHistory kind="WITHDRAWAL" />}

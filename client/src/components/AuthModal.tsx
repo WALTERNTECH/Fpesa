@@ -133,9 +133,6 @@ export function AuthModal({ mode }: { mode: Mode }): JSX.Element {
               autoComplete="email"
               placeholder="you@example.com"
             />
-            <div className="field-error" style={{ color: 'var(--subtle)' }}>
-              Where your withdrawal receipts are sent.
-            </div>
           </div>
         )}
 

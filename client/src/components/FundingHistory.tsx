@@ -3,7 +3,8 @@ import { api } from '../lib/api';
 import { useApp } from '../store/app';
 import { usd, clockTime, displayPhone } from '../lib/format';
 import type { Transaction } from '../lib/types';
-import { IconArrowDown, IconArrowUp, IconRefresh } from './Icons';
+import { IconRefresh } from './Icons';
+import { Skeleton } from './Skeleton';
 
 type Props = { kind: 'DEPOSIT' | 'WITHDRAWAL' };
 
@@ -100,32 +101,38 @@ export function FundingHistory({ kind }: Props): JSX.Element {
   }, [mine]);
 
   const inbound = kind === 'DEPOSIT';
-  const noun = inbound ? 'deposits' : 'withdrawals';
 
-  if (!user) return <p className="muted pad">Log in to see your {noun}.</p>;
+  if (!user) return <div className="mt-empty"><p>Empty history</p></div>;
 
   return (
-    <div className="statement">
-      <div className="stmt-top">
-        <div className="stmt-total">
-          <span className="k">Total {inbound ? 'deposited' : 'withdrawn'}</span>
+    <div className="mt-pane">
+      <div className="mt-totals">
+        <div>
+          <span className="k">{inbound ? 'Deposited' : 'Withdrawn'}</span>
           <span className={'v tnum ' + (inbound ? 'up' : 'down')}>{usd(toUsd(settled))}</span>
         </div>
-        <button className="btn btn-ghost btn-sm" onClick={() => void load()} disabled={loading}>
-          <IconRefresh size={14} />
-          {loading ? 'Loading' : 'Refresh'}
-        </button>
+        <div>
+          <span className="k">Completed</span>
+          <span className="v tnum">{mine.filter((x) => x.status === 'SUCCESS').length}</span>
+        </div>
+        <div>
+          <span className="k">Pending</span>
+          <span className="v tnum">{mine.filter((x) => x.status === 'PENDING').length}</span>
+        </div>
+        <div>
+          <button className="mt-refresh" onClick={() => void load()} disabled={loading} aria-label="Refresh">
+            <IconRefresh size={14} />
+          </button>
+        </div>
       </div>
 
-      {error && <p className="form-error">{error}</p>}
-
-      {!error && !loading && !mine.length && (
-        <p className="muted pad">No {noun} yet.</p>
-      )}
+      {loading && !mine.length && <Skeleton rows={5} />}
+      {error && <div className="mt-note error">{error}</div>}
+      {!error && !loading && !mine.length && <div className="mt-empty"><p>Empty history</p></div>}
 
       {groups.map(([key, items]) => (
-        <section className="stmt-day" key={key}>
-          <header className="stmt-day-head">
+        <section className="mt-day" key={key}>
+          <header className="mt-day-head">
             <span>{dayLabel(key)}</span>
             <span className="tnum">
               {usd(toUsd(items.filter((t) => t.status === 'SUCCESS').reduce((s, t) => s + t.amount, 0)))}
@@ -135,34 +142,21 @@ export function FundingHistory({ kind }: Props): JSX.Element {
           {items.map((t) => {
             const s = STATUS[t.status];
             return (
-              <article className="stmt-row" key={t.id}>
-                <span className={'stmt-ico ' + (inbound ? 'in' : 'out')}>
-                  {inbound ? <IconArrowDown size={15} /> : <IconArrowUp size={15} />}
-                </span>
-
-                <div className="stmt-main">
-                  <div className="stmt-line">
-                    <span className="stmt-what">{inbound ? 'Deposit' : 'Withdrawal'}</span>
-                    <span className={'stmt-amt tnum ' + (inbound ? 'up' : 'down')}>
-                      {inbound ? '+' : '−'}
-                      {usd(toUsd(t.amount))}
-                    </span>
-                  </div>
-                  <div className="stmt-line sub">
-                    <span>
-                      {clockTime(t.createdAt)} · {displayPhone(t.phone)}
-                    </span>
-                    <span className={'pill ' + s.tone}>{s.label}</span>
-                  </div>
-                  {/* The receipt is the only thing that ties this row to the
-                      trader's own M-Pesa statement, so it is shown rather than
-                      kept for support. */}
-                  {t.mpesaReceipt && (
-                    <div className="stmt-ref">M-Pesa {t.mpesaReceipt}</div>
-                  )}
-                  {t.status !== 'SUCCESS' && t.message && (
-                    <div className="stmt-ref why">{t.message}</div>
-                  )}
+              <article className="mt-row" key={t.id}>
+                <div className="mt-r1">
+                  <span className="mt-sym">{inbound ? 'Deposit' : 'Withdrawal'}</span>
+                  <span className={'pill ' + s.tone}>{s.label}</span>
+                  <span className={'mt-pnl tnum ' + (inbound ? 'up' : 'down')}>
+                    {inbound ? '+' : '−'}
+                    {usd(toUsd(t.amount))}
+                  </span>
+                </div>
+                <div className="mt-r2">
+                  <span className="tnum">{clockTime(t.createdAt)}</span>
+                  <span className="tnum">{displayPhone(t.phone)}</span>
+                  {/* The receipt is the only thing tying this row to the
+                      trader's own M-Pesa statement. */}
+                  <span className="tnum">{t.mpesaReceipt ?? t.reference}</span>
                 </div>
               </article>
             );

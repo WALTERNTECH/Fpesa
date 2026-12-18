@@ -1,4 +1,4 @@
-import { useApp } from '../store/app';
+import { useApp, useTick } from '../store/app';
 import { PriceChart } from '../components/PriceChart';
 import { TradeTicket } from '../components/TradeTicket';
 import { DigitTicker } from '../components/DigitTicker';
@@ -16,7 +16,8 @@ type Props = { onGo: (s: Screen) => void };
  * want to trade something else.
  */
 export function ChartScreen({ onGo }: Props): JSX.Element {
-  const { symbol, instrument, price, tickDir, quote } = useApp();
+  const { symbol, instrument, quote } = useApp();
+  const { price, tickDir } = useTick();
   const precision = instrument?.precision ?? 2;
 
   const change = quote ? price - quote.dayOpen : 0;
@@ -51,6 +52,10 @@ export function ChartScreen({ onGo }: Props): JSX.Element {
       <DigitTicker />
 
       <TradeTicket />
+
+      <p className="risk-note">
+        Trading carries risk. You can lose the full amount you stake on a trade.
+      </p>
     </div>
   );
 }

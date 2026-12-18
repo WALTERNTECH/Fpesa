@@ -1,5 +1,5 @@
 import { useMemo } from 'react';
-import { useApp } from '../store/app';
+import { useApp, useTick } from '../store/app';
 import { unrealisedProfit } from '../lib/pnl';
 import { usd } from '../lib/format';
 import { OpenPositions } from '../components/OpenPositions';
@@ -25,8 +25,9 @@ type Props = { onGo: (s: Screen) => void };
  */
 export function TradeScreen({ onGo }: Props): JSX.Element {
   const {
-    user, accountMode, openTrades, price, symbol, instruments, config, toUsd, openModal,
+    user, accountMode, openTrades, symbol, instruments, config, toUsd, openModal,
   } = useApp();
+  const { price } = useTick();
 
   const balance = user ? (accountMode === 'demo' ? user.demoBalance : user.realBalance) : 0;
 
@@ -53,8 +54,8 @@ export function TradeScreen({ onGo }: Props): JSX.Element {
   if (!user) {
     return (
       <div className="screen trade-screen">
-        <div className="empty">
-          <p className="muted">Log in to see your balance and your positions.</p>
+        <div className="mt-empty">
+          <p>No account</p>
           <button className="btn btn-primary" onClick={() => openModal('login')}>Log in</button>
         </div>
       </div>
@@ -90,13 +91,9 @@ export function TradeScreen({ onGo }: Props): JSX.Element {
       {count > 0 ? (
         <OpenPositions />
       ) : (
-        <div className="empty">
-          <svg viewBox="0 0 24 24" width="44" height="44" fill="none" stroke="currentColor" strokeWidth="1.4" aria-hidden="true">
-            <path d="M3 17l6-6 4 3 8-8" strokeLinecap="round" strokeLinejoin="round" />
-            <path d="M21 6v5h-5" strokeLinecap="round" strokeLinejoin="round" />
-          </svg>
-          <p className="muted">No open positions.</p>
-          <button className="btn btn-primary" onClick={() => onGo('charts')}>Open a trade</button>
+        <div className="mt-empty">
+          <p>No open positions</p>
+          <button className="btn btn-primary" onClick={() => onGo('charts')}>New trade</button>
         </div>
       )}
     </div>

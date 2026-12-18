@@ -46,8 +46,6 @@ type AppValue = {
   config: PlatformConfig;
   user: User | null;
   quote: Quote | null;
-  price: number;
-  tickDir: 'up' | 'down' | null;
   connected: boolean;
   online: number;
 
@@ -104,7 +102,6 @@ type AppValue = {
    * Over/Under trader is actually reading — the price level is incidental —
    * so it is kept here rather than derived in one component.
    */
-  digitHistory: number[];
   /** Which digit market the ticket is on. */
   digitMarket: DigitMarket;
   setDigitMarket: (m: DigitMarket) => void;
@@ -189,6 +186,31 @@ const DEFAULT_CONFIG: PlatformConfig = {
 };
 
 const AppContext = createContext<AppValue | null>(null);
+
+/**
+ * The values that change four times a second, kept out of the main context.
+ *
+ * A tick arrives every 250ms. While the price lived on the app context, every
+ * tick changed that object and re-rendered every consumer of it — the quotes
+ * list, the ticket, the drawer, and the statement, which maps every row it is
+ * showing. Four times a second, for a number most of them do not display.
+ * That is what made the app feel like it was hanging.
+ *
+ * Splitting them means a tick re-renders only what actually shows a tick.
+ */
+export type TickValue = {
+  price: number;
+  tickDir: 'up' | 'down' | null;
+  digitHistory: number[];
+};
+
+const TickContext = createContext<TickValue | null>(null);
+
+export function useTick(): TickValue {
+  const ctx = useContext(TickContext);
+  if (!ctx) throw new Error('useTick must be used inside AppProvider');
+  return ctx;
+}
 
 export function useApp(): AppValue {
   const ctx = useContext(AppContext);
@@ -1001,8 +1023,6 @@ export function AppProvider({ children }: { children: ReactNode }): JSX.Element 
       config,
       user,
       quote,
-      price,
-      tickDir,
       connected,
       online,
       instruments,
@@ -1031,7 +1051,6 @@ export function AppProvider({ children }: { children: ReactNode }): JSX.Element 
       setDigit,
       digitsQuote,
       digitTerms,
-      digitHistory,
       digitMarket,
       setDigitMarket,
       scan,
@@ -1064,18 +1083,29 @@ export function AppProvider({ children }: { children: ReactNode }): JSX.Element 
       pushToast,
     }),
     [
-      ready, config, user, quote, price, tickDir, connected, online, accountMode,
+      ready, config, user, quote, connected, online, accountMode,
       instruments, symbol, setSymbol, instrument, multiplier,
       balance, rate, toUsd, toKes,
       openTrades, stake, duration, tradeBusy, tradeError, stakeIssue,
-      tradeType, winRate, digitalQuote, digitalTerms, digit, digitsQuote, digitTerms, digitHistory, digitMarket, scan, scanBusy, runScan,
+      tradeType, winRate, digitalQuote, digitalTerms, digit, digitsQuote, digitTerms, digitMarket, scan, scanBusy, runScan,
       canTrade, stakeCeiling, submitTrade, desk, autoRunCount, run, autoBusy,
       autoScan, autoStage, startAuto, modal, openModal, closeModal, login, register,
       logout, refreshUser, resetDemo, toasts, pushToast,
     ]
   );
 
-  return <AppContext.Provider value={value}>{children}</AppContext.Provider>;
+  const tick = useMemo<TickValue>(
+    () => ({ price, tickDir, digitHistory }),
+    [price, tickDir, digitHistory]
+  );
+
+  // Nested, and children is the same element on every render, so a tick
+  // re-renders nothing but the components reading from TickContext.
+  return (
+    <AppContext.Provider value={value}>
+      <TickContext.Provider value={tick}>{children}</TickContext.Provider>
+    </AppContext.Provider>
+  );
 }
 
 export { ApiError };

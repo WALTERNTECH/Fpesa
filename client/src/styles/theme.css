@@ -3905,3 +3905,19 @@ select {
   color: var(--muted);
   text-align: center;
 }
+
+/* Open positions share the history row, so a position and its record read
+   the same way. */
+.mt-row.pos { background: var(--white); }
+.mt-clock {
+  font-weight: 700;
+  color: var(--blue);
+}
+.mt-clock.done { color: var(--subtle); }
+.mt-settling {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--subtle);
+}

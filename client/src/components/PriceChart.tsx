@@ -1,9 +1,10 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ColorType,
   CrosshairMode,
   LineStyle,
   createChart,
+  type CandlestickData,
   type IChartApi,
   type ISeriesApi,
   type LineData,
@@ -22,18 +23,33 @@ const TIMEFRAMES: Array<{ id: Timeframe; label: string; seconds: number }> = [
   { id: '5m', label: '5m', seconds: 300 },
 ];
 
+type Kind = 'area' | 'candle';
 
-
+/**
+ * The chart.
+ *
+ * Two things were missing for anyone who actually reads a chart. It drew an
+ * area line only, which carries no open, high or low — the shape of a bar is
+ * most of what technical reading is — and it offered no way to move around:
+ * on a phone every gesture landed on a chart that would not pan or zoom, so
+ * the only history you could see was whatever happened to fit.
+ *
+ * Both are fixed here: a candle series you can switch to, scroll and pinch
+ * enabled, and explicit zoom controls for the case where a gesture is awkward
+ * — which on a small screen, next to a trade button, it often is.
+ */
 export function PriceChart(): JSX.Element {
-  const { price, tickDir, quote, connected, symbol, instrument } = useApp();
+  const { symbol, instrument, connected } = useApp();
   const precision = instrument?.precision ?? 2;
   const [timeframe, setTimeframe] = useState<Timeframe>('5s');
-
+  const [kind, setKind] = useState<Kind>('area');
 
   const boxRef = useRef<HTMLDivElement>(null);
   const chartRef = useRef<IChartApi | null>(null);
-  const areaRef = useRef<ISeriesApi<'Area'> | null>(null);
+  const seriesRef = useRef<ISeriesApi<'Area'> | ISeriesApi<'Candlestick'> | null>(null);
   const barRef = useRef<Candle | null>(null);
+  const kindRef = useRef<Kind>(kind);
+  kindRef.current = kind;
 
   const stepSeconds = useMemo(
     () => TIMEFRAMES.find((t) => t.id === timeframe)?.seconds ?? 5,
@@ -51,6 +67,9 @@ export function PriceChart(): JSX.Element {
         textColor: '#5a6478',
         fontFamily: "'Inter', system-ui, sans-serif",
         fontSize: 11,
+        // Present from 4.2. Left on, the library stamps its own link across the
+        // bottom-left of the chart, which on a phone lands on the zoom controls.
+        attributionLogo: false,
       },
       grid: {
         vertLines: { color: 'rgba(10, 13, 20, 0.045)' },
@@ -58,7 +77,7 @@ export function PriceChart(): JSX.Element {
       },
       rightPriceScale: {
         borderColor: 'rgba(10, 13, 20, 0.08)',
-        scaleMargins: { top: 0.12, bottom: 0.12 },
+        scaleMargins: { top: 0.14, bottom: 0.14 },
       },
       timeScale: {
         borderColor: 'rgba(10, 13, 20, 0.08)',
@@ -80,33 +99,64 @@ export function PriceChart(): JSX.Element {
           labelBackgroundColor: '#0b4fd8',
         },
       },
-      handleScale: { axisPressedMouseMove: { time: true, price: false } },
+      // What makes it a chart you can read rather than a picture of one:
+      // drag to travel back through the session, pinch or wheel to change the
+      // window. Price-axis dragging is left off so a vertical swipe scrolls
+      // the page instead of squashing the scale by accident.
+      handleScroll: { mouseWheel: true, pressedMouseMove: true, horzTouchDrag: true, vertTouchDrag: false },
+      handleScale: {
+        mouseWheel: true,
+        pinch: true,
+        axisPressedMouseMove: { time: true, price: false },
+        axisDoubleClickReset: true,
+      },
       autoSize: true,
     });
 
     chartRef.current = chart;
-
-    areaRef.current = chart.addAreaSeries({
-      lineColor: '#0b4fd8',
-      lineWidth: 2,
-      topColor: 'rgba(11, 79, 216, 0.22)',
-      bottomColor: 'rgba(11, 79, 216, 0.01)',
-      priceFormat: { type: 'price', precision: 2, minMove: 0.01 },
-    });
-
     return () => {
       chart.remove();
       chartRef.current = null;
-      areaRef.current = null;
+      seriesRef.current = null;
     };
   }, []);
 
-  // Instruments quote to different precisions; a 3-decimal market rendered at
-  // 2 shows a flat line where there is actually movement.
+  // ------------------------------------------------------- series + precision
   useEffect(() => {
-    const format = { type: 'price' as const, precision, minMove: Math.pow(10, -precision) };
-    areaRef.current?.applyOptions({ priceFormat: format });
-  }, [precision]);
+    const chart = chartRef.current;
+    if (!chart) return;
+
+    const priceFormat = {
+      type: 'price' as const,
+      precision,
+      minMove: Math.pow(10, -precision),
+    };
+
+    const series =
+      kind === 'candle'
+        ? chart.addCandlestickSeries({
+            upColor: '#00a870',
+            downColor: '#e5384a',
+            borderUpColor: '#00a870',
+            borderDownColor: '#e5384a',
+            wickUpColor: '#00a870',
+            wickDownColor: '#e5384a',
+            priceFormat,
+          })
+        : chart.addAreaSeries({
+            lineColor: '#0b4fd8',
+            lineWidth: 2,
+            topColor: 'rgba(11, 79, 216, 0.22)',
+            bottomColor: 'rgba(11, 79, 216, 0.01)',
+            priceFormat,
+          });
+
+    seriesRef.current = series;
+    return () => {
+      chart.removeSeries(series);
+      seriesRef.current = null;
+    };
+  }, [kind, precision]);
 
   // -------------------------------------------------------- load timeframe
   useEffect(() => {
@@ -117,14 +167,25 @@ export function PriceChart(): JSX.Element {
         const res = await api.get<{ candles: Candle[] }>(
           '/market/candles?tf=' + timeframe + '&symbol=' + symbol
         );
-        if (cancelled) return;
+        if (cancelled || !seriesRef.current) return;
 
-        const line: LineData[] = res.candles.map((c) => ({
-          time: c.time as UTCTimestamp,
-          value: c.close,
-        }));
+        if (kind === 'candle') {
+          const bars: CandlestickData[] = res.candles.map((c) => ({
+            time: c.time as UTCTimestamp,
+            open: c.open,
+            high: c.high,
+            low: c.low,
+            close: c.close,
+          }));
+          (seriesRef.current as ISeriesApi<'Candlestick'>).setData(bars);
+        } else {
+          const line: LineData[] = res.candles.map((c) => ({
+            time: c.time as UTCTimestamp,
+            value: c.close,
+          }));
+          (seriesRef.current as ISeriesApi<'Area'>).setData(line);
+        }
 
-        areaRef.current?.setData(line);
         barRef.current = res.candles[res.candles.length - 1] ?? null;
         chartRef.current?.timeScale().scrollToRealTime();
       } catch {
@@ -135,7 +196,7 @@ export function PriceChart(): JSX.Element {
     return () => {
       cancelled = true;
     };
-  }, [timeframe, symbol]);
+  }, [timeframe, symbol, kind]);
 
   // ------------------------------------------------- fold ticks into the bar
   useEffect(() => {
@@ -162,66 +223,87 @@ export function PriceChart(): JSX.Element {
             };
 
       barRef.current = next;
-      areaRef.current?.update({ time: next.time as UTCTimestamp, value: next.close });
+      const series = seriesRef.current;
+      if (!series) return;
+
+      if (kindRef.current === 'candle') {
+        (series as ISeriesApi<'Candlestick'>).update({
+          time: next.time as UTCTimestamp,
+          open: next.open,
+          high: next.high,
+          low: next.low,
+          close: next.close,
+        });
+      } else {
+        (series as ISeriesApi<'Area'>).update({
+          time: next.time as UTCTimestamp,
+          value: next.close,
+        });
+      }
     });
   }, [stepSeconds, symbol]);
 
-  /* No entry or stop-out lines are drawn. On Over/Under there is no level to
-     draw — the trade is decided by the closing digit, not by where price sits —
-     so a dashed line across the chart marked BUY was describing a mechanic this
-     product does not have. */
+  // ------------------------------------------------------------- zoom controls
+  const zoom = useCallback((factor: number) => {
+    const scale = chartRef.current?.timeScale();
+    if (!scale) return;
+    const range = scale.getVisibleLogicalRange();
+    if (!range) return;
+    const span = range.to - range.from;
+    const next = span * factor;
+    const centre = (range.from + range.to) / 2;
+    scale.setVisibleLogicalRange({ from: centre - next / 2, to: centre + next / 2 });
+  }, []);
 
-  const change = quote ? price - quote.dayOpen : 0;
-  const changePct = quote && quote.dayOpen ? (change / quote.dayOpen) * 100 : 0;
-  const up = change >= 0;
+  const reset = useCallback(() => {
+    chartRef.current?.timeScale().scrollToRealTime();
+    chartRef.current?.timeScale().applyOptions({ barSpacing: 8 });
+  }, []);
 
   return (
-    <div className="card chart-card">
-      <div className="chart-head">
-        <div className="chart-ident">
-          <span className="chart-badge" aria-hidden="true">
-            📈
-          </span>
-          <div>
-            <div className="name">{symbol}</div>
-            <div className="desc">{instrument?.name ?? 'Synthetic index'}</div>
-          </div>
+    <div className="chart-wrap">
+      <div className="chart-bar">
+        <div className="tf-switch" role="group" aria-label="Timeframe">
+          {TIMEFRAMES.map((tf) => (
+            <button key={tf.id} onClick={() => setTimeframe(tf.id)} aria-pressed={timeframe === tf.id}>
+              {tf.label}
+            </button>
+          ))}
         </div>
 
-        <div className="chart-price">
-          <span className={'live tnum' + (tickDir ? ' tick-' + tickDir : '')}>
-            {price.toFixed(precision)}
-          </span>
-          <span className={'chg tnum ' + (up ? 'up' : 'down')}>
-            {up ? '+' : '−'}
-            {Math.abs(change).toFixed(precision)} ({up ? '+' : '−'}
-            {Math.abs(changePct).toFixed(2)}%)
-          </span>
-        </div>
-
-        <div className="chart-switches">
-          <div className="tf-switch" role="group" aria-label="Timeframe">
-            {TIMEFRAMES.map((tf) => (
-              <button
-                key={tf.id}
-                onClick={() => setTimeframe(tf.id)}
-                aria-pressed={timeframe === tf.id}
-              >
-                {tf.label}
-              </button>
-            ))}
-          </div>
+        <div className="kind-switch" role="group" aria-label="Chart type">
+          <button aria-pressed={kind === 'area'} onClick={() => setKind('area')} aria-label="Line">
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="2">
+              <path d="M3 16l5-5 4 3 9-9" strokeLinecap="round" strokeLinejoin="round" />
+            </svg>
+          </button>
+          <button aria-pressed={kind === 'candle'} onClick={() => setKind('candle')} aria-label="Candles">
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="2">
+              <path d="M8 3v4M8 17v4M16 2v5M16 15v7" strokeLinecap="round" />
+              <rect x="5.5" y="7" width="5" height="10" rx="1" />
+              <rect x="13.5" y="7" width="5" height="8" rx="1" />
+            </svg>
+          </button>
         </div>
       </div>
 
       <div className="chart-canvas" ref={boxRef} />
 
-      <div className="feed-note">
-        <span className={'feed-dot' + (connected ? '' : ' stale')} />
-        {connected
-          ? 'Live feed connected · streaming ' + symbol
-          : 'Reconnecting to the market feed…'}
+      {/* Deriv puts these at the bottom-left of the chart, and they earn the
+          space on a phone: a pinch next to a trade button is easy to get
+          wrong, and a mis-pinch on a trading screen is not a small thing. */}
+      <div className="chart-zoom" role="group" aria-label="Zoom">
+        <button onClick={() => zoom(0.7)} aria-label="Zoom in">+</button>
+        <button onClick={reset} aria-label="Back to now">
+          <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" strokeWidth="2">
+            <path d="M3 12h6M15 12h6M12 3v6M12 15v6" strokeLinecap="round" />
+            <circle cx="12" cy="12" r="2.5" />
+          </svg>
+        </button>
+        <button onClick={() => zoom(1.4)} aria-label="Zoom out">−</button>
       </div>
+
+      {!connected && <div className="chart-stale">Reconnecting to the market feed…</div>}
     </div>
   );
 }

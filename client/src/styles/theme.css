@@ -3020,3 +3020,589 @@ select {
   letter-spacing: 0.03em;
   margin-left: 6px;
 }
+
+/* ===========================================================================
+   App shell
+   ---------------------------------------------------------------------------
+   The shell itself never scrolls. The bars are fixed to the viewport and the
+   screen between them owns its own scroll, which is what separates an app
+   from a long page: the market you are trading and the balance you are
+   trading it with stay on screen while you move through anything else.
+   ========================================================================= */
+.shell {
+  display: grid;
+  grid-template-rows: auto 1fr auto;
+  height: 100dvh;
+  overflow: hidden;
+}
+
+.shell-body {
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+  -webkit-overflow-scrolling: touch;
+  background: var(--surface);
+}
+
+.screen { padding: 10px var(--gutter) 16px; }
+
+/* ----------------------------------------------------------------- top bar */
+.topbar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 54px;
+  padding: 0 10px 0 4px;
+  padding-top: var(--safe-t, 0);
+  background: var(--white);
+  border-bottom: 1px solid var(--line);
+}
+
+/* Its own control, at the edge, nothing else inside its hit area. It used to
+   be a chevron attached to the balance, which meant reaching the account
+   required aiming at a number that changes four times a second. */
+.tb-menu {
+  width: 44px;
+  height: 44px;
+  display: grid;
+  place-items: center;
+  border: 0;
+  background: none;
+  color: var(--ink);
+  border-radius: var(--r-sm);
+  cursor: pointer;
+}
+.tb-menu:active { background: var(--surface-2); }
+
+.tb-title {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+  flex: 1;
+  min-width: 0;
+}
+
+.tb-tools { display: flex; align-items: center; gap: 6px; }
+.tb-ghost {
+  border: 0;
+  background: none;
+  font: inherit;
+  font-weight: 600;
+  font-size: 13.5px;
+  color: var(--ink-2);
+  padding: 8px 10px;
+  border-radius: var(--r-sm);
+  cursor: pointer;
+}
+.tb-deposit {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: 0;
+  background: var(--blue);
+  color: #fff;
+  font: inherit;
+  font-weight: 650;
+  font-size: 13.5px;
+  padding: 9px 14px;
+  border-radius: 999px;
+  cursor: pointer;
+}
+.tb-deposit:active { background: var(--blue-press); }
+
+/* ----------------------------------------------------------------- tab bar */
+.tabbar {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  background: var(--white);
+  border-top: 1px solid var(--line);
+  padding-bottom: var(--safe-b);
+}
+.tabbar .tab {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  padding: 8px 2px 7px;
+  border: 0;
+  background: none;
+  font: inherit;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--subtle);
+  cursor: pointer;
+}
+.tabbar .tab.on { color: var(--blue); }
+.tabbar .tab.mid .tab-bal {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--ink);
+  background: var(--surface-2);
+  padding: 2px 9px;
+  border-radius: 999px;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.tabbar .tab.mid.on .tab-bal { background: var(--blue-soft); color: var(--blue); }
+
+/* ------------------------------------------------------------------ quotes */
+.q-head {
+  display: flex;
+  justify-content: space-between;
+  font-size: 11px;
+  font-weight: 650;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--subtle);
+  padding: 4px 4px 8px;
+}
+.q-list { list-style: none; margin: 0; padding: 0; background: var(--white); border-radius: var(--r-lg); overflow: hidden; box-shadow: var(--shadow-sm); }
+.q-list li + li { border-top: 1px solid var(--line); }
+.q-row {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 13px 14px;
+  border: 0;
+  background: none;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.q-row.on { background: var(--blue-soft); }
+.q-row:active { background: var(--surface-2); }
+.q-id { display: flex; flex-direction: column; min-width: 0; }
+.q-sym { font-weight: 700; font-size: 14.5px; }
+.q-name { font-size: 12px; color: var(--muted); }
+.q-px { display: flex; flex-direction: column; align-items: flex-end; }
+.q-last { font-size: 15.5px; font-weight: 700; }
+.q-last.up { color: var(--up); }
+.q-last.down { color: var(--down); }
+.q-chg { font-size: 12px; font-weight: 600; }
+.q-note {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12px;
+  color: var(--muted);
+  padding: 12px 4px 0;
+  line-height: 1.5;
+}
+
+/* ------------------------------------------------------- trade (the ledger) */
+/* MT5 runs a dotted leader between the label and the figure so the eye lands
+   on the number. It is the one part of that screen worth copying exactly. */
+.ledger {
+  margin: 0 0 12px;
+  padding: 14px 16px;
+  background: var(--white);
+  border-radius: var(--r-lg);
+  box-shadow: var(--shadow-sm);
+}
+.ledger > div {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 5px 0;
+}
+.ledger dt {
+  font-size: 13.5px;
+  color: var(--ink-2);
+  font-weight: 550;
+  white-space: nowrap;
+}
+.ledger > div::after {
+  content: '';
+  flex: 1;
+  height: 0;
+  border-bottom: 1.5px dotted var(--line-strong);
+  transform: translateY(-3px);
+}
+.ledger dd {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  white-space: nowrap;
+}
+.ledger dd.up { color: var(--up); }
+.ledger dd.down { color: var(--down); }
+
+.empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  padding: 40px 20px;
+  color: var(--subtle);
+  text-align: center;
+}
+
+/* ------------------------------------------------------------------ history */
+.h-tabs {
+  display: flex;
+  gap: 4px;
+  padding: 4px;
+  background: var(--surface-sunk);
+  border-radius: var(--r);
+  margin-bottom: 12px;
+}
+.h-tab {
+  flex: 1;
+  padding: 9px 6px;
+  border: 0;
+  background: none;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--muted);
+  border-radius: var(--r-sm);
+  cursor: pointer;
+}
+.h-tab.on { background: var(--white); color: var(--ink); box-shadow: var(--shadow-sm); }
+
+/* -------------------------------------------------------------- chart screen */
+.mkt-card {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  margin-bottom: 8px;
+  background: var(--white);
+  border: 0;
+  border-radius: var(--r-lg);
+  box-shadow: var(--shadow-sm);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  color: var(--ink);
+}
+.mc-ident { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.mc-badge {
+  width: 34px;
+  height: 34px;
+  display: grid;
+  place-items: center;
+  border-radius: 10px;
+  background: var(--blue-soft);
+  color: var(--blue);
+  font-weight: 700;
+  font-size: 13px;
+  flex-shrink: 0;
+}
+.mc-text { display: flex; flex-direction: column; min-width: 0; }
+.mc-name { font-weight: 650; font-size: 14.5px; }
+.mc-sub { display: flex; align-items: baseline; gap: 7px; font-size: 12.5px; }
+.mc-px { font-weight: 700; }
+.mc-sub .up { color: var(--up); }
+.mc-sub .down { color: var(--down); }
+
+.chart-wrap {
+  position: relative;
+  background: var(--white);
+  border-radius: var(--r-lg);
+  box-shadow: var(--shadow-sm);
+  overflow: hidden;
+  margin-bottom: 10px;
+}
+.chart-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--line);
+}
+/* Tall enough to actually read. The old chart shared a page with everything
+   else and ended up too short to see a trend in. */
+.chart-canvas { height: 300px; }
+
+.kind-switch { display: flex; gap: 2px; background: var(--surface-sunk); padding: 2px; border-radius: var(--r-sm); }
+.kind-switch button {
+  width: 30px;
+  height: 26px;
+  display: grid;
+  place-items: center;
+  border: 0;
+  background: none;
+  color: var(--muted);
+  border-radius: 6px;
+  cursor: pointer;
+}
+.kind-switch button[aria-pressed='true'] { background: var(--white); color: var(--blue); box-shadow: var(--shadow-sm); }
+
+.chart-zoom {
+  position: absolute;
+  left: 10px;
+  bottom: 34px;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  border-radius: 8px;
+  overflow: hidden;
+  box-shadow: var(--shadow-sm);
+  background: var(--line);
+}
+.chart-zoom button {
+  width: 28px;
+  height: 28px;
+  display: grid;
+  place-items: center;
+  border: 0;
+  background: rgba(255, 255, 255, 0.95);
+  color: var(--ink-2);
+  font-size: 15px;
+  line-height: 1;
+  cursor: pointer;
+}
+.chart-zoom button:active { background: var(--surface-2); }
+
+.chart-stale {
+  position: absolute;
+  top: 48px;
+  left: 50%;
+  transform: translateX(-50%);
+  background: var(--down-soft);
+  color: var(--down);
+  font-size: 12px;
+  font-weight: 600;
+  padding: 5px 12px;
+  border-radius: 999px;
+}
+
+/* --------------------------------------------------------------- the ticket */
+.ticket {
+  background: var(--white);
+  border-radius: var(--r-lg);
+  box-shadow: var(--shadow-sm);
+  padding: 12px;
+}
+.tk-type {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px;
+  padding: 4px;
+  background: var(--surface-sunk);
+  border-radius: var(--r);
+  margin-bottom: 12px;
+}
+.tk-type.one { grid-template-columns: 1fr; padding: 10px; font-weight: 650; text-align: center; }
+.tk-type button {
+  padding: 9px 6px;
+  border: 0;
+  background: none;
+  font: inherit;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--muted);
+  border-radius: var(--r-sm);
+  cursor: pointer;
+}
+.tk-type button[aria-pressed='true'] { background: var(--white); color: var(--ink); box-shadow: var(--shadow-sm); }
+
+.tk-field { margin-bottom: 12px; }
+.tk-k {
+  display: block;
+  font-size: 11.5px;
+  font-weight: 650;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--subtle);
+  margin-bottom: 6px;
+}
+.tk-chips { display: flex; gap: 6px; flex-wrap: wrap; }
+.tk-chips button {
+  flex: 1;
+  min-width: 52px;
+  padding: 10px 6px;
+  border: 1.5px solid var(--line-strong);
+  background: var(--white);
+  font: inherit;
+  font-size: 13.5px;
+  font-weight: 600;
+  border-radius: var(--r-sm);
+  cursor: pointer;
+}
+.tk-chips button[aria-pressed='true'] { border-color: var(--blue); background: var(--blue-soft); color: var(--blue); }
+
+.tk-digits { display: grid; grid-template-columns: repeat(10, 1fr); gap: 4px; }
+.tk-digits button {
+  aspect-ratio: 1;
+  display: grid;
+  place-items: center;
+  border: 1.5px solid var(--line-strong);
+  background: var(--white);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 700;
+  border-radius: 7px;
+  cursor: pointer;
+  padding: 0;
+}
+.tk-digits button[aria-pressed='true'] { border-color: var(--blue); background: var(--blue); color: #fff; }
+
+.tk-stake {
+  display: grid;
+  grid-template-columns: 48px 1fr 48px;
+  align-items: center;
+  border: 1.5px solid var(--line-strong);
+  border-radius: var(--r);
+  overflow: hidden;
+  height: 52px;
+}
+.tk-stake.invalid { border-color: var(--down); }
+.tk-stake > button {
+  height: 100%;
+  border: 0;
+  background: var(--surface-sunk);
+  font-size: 20px;
+  font-weight: 600;
+  color: var(--ink-2);
+  cursor: pointer;
+}
+.tk-stake > button:disabled { opacity: 0.35; }
+.tk-amount { display: flex; align-items: baseline; justify-content: center; gap: 5px; }
+.tk-amount input {
+  width: 100%;
+  border: 0;
+  outline: none;
+  text-align: center;
+  /* 16px keeps a phone from zooming the page when this takes focus. */
+  font-size: 19px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  background: none;
+  min-width: 0;
+}
+.tk-amount .cur { font-size: 12.5px; font-weight: 600; color: var(--subtle); }
+
+.tk-error {
+  margin: 0 0 10px;
+  padding: 9px 12px;
+  background: var(--down-soft);
+  color: var(--down);
+  font-size: 12.5px;
+  font-weight: 550;
+  border-radius: var(--r-sm);
+}
+
+/* The buttons. Full width, stacked, each with its payout directly above it —
+   the figure that decides the trade sits on the control that places it. */
+.tk-actions { display: flex; flex-direction: column; gap: 10px; }
+.tk-side { display: flex; flex-direction: column; gap: 3px; }
+.tk-payout {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+  padding-left: 2px;
+}
+.tk-go {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  min-height: 56px;
+  padding: 0 18px;
+  border: 0;
+  border-radius: var(--r);
+  font: inherit;
+  font-size: 16px;
+  font-weight: 700;
+  color: #fff;
+  cursor: pointer;
+  transition: transform 0.08s var(--ease), filter 0.15s var(--ease);
+}
+.tk-go:active:not(:disabled) { transform: scale(0.985); }
+.tk-go:disabled { opacity: 0.5; cursor: not-allowed; }
+.tk-go.up { background: var(--up); }
+.tk-go.down { background: var(--down); }
+.tk-go .p { font-size: 14.5px; font-weight: 650; opacity: 0.92; }
+
+/* ------------------------------------------------------------ drawer (MT5) */
+.dw-account {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  padding: 18px 14px 14px;
+  padding-top: calc(18px + var(--safe-t, 0px));
+  border-bottom: 1px solid var(--line);
+  position: relative;
+}
+.dw-who { min-width: 0; flex: 1; }
+.dw-who .n { font-weight: 650; font-size: 15.5px; }
+.dw-who .p { font-size: 12.5px; color: var(--muted); margin-top: 1px; }
+.dw-flag {
+  font-size: 10.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--up);
+  background: var(--up-soft);
+  padding: 3px 8px;
+  border-radius: 999px;
+}
+.dw-switch {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: calc(100% - 20px);
+  margin: 12px 10px;
+  padding: 11px 12px;
+  border: 1.5px solid var(--blue);
+  background: var(--blue-soft);
+  color: var(--blue);
+  font: inherit;
+  font-weight: 650;
+  font-size: 13.5px;
+  border-radius: var(--r);
+  cursor: pointer;
+}
+.dw-nav { display: flex; flex-direction: column; padding: 0 8px; }
+.dw-nav button,
+.dw-nav a {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  padding: 13px 10px;
+  border: 0;
+  background: none;
+  font: inherit;
+  font-weight: 550;
+  font-size: 14.5px;
+  color: var(--ink-2);
+  text-align: left;
+  text-decoration: none;
+  border-radius: var(--r-sm);
+  cursor: pointer;
+}
+.dw-nav button:active,
+.dw-nav a:active { background: var(--surface-2); }
+.dw-nav .accent { color: var(--blue); }
+.dw-nav .danger { color: var(--down); }
+.dw-sep { height: 1px; background: var(--line); margin: 6px 10px; }
+.dw-foot {
+  margin-top: auto;
+  padding: 14px;
+  border-top: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 11.5px;
+}
+
+/* The drawer comes from the left now, because that is where its button is. */
+.drawer-wrap { justify-content: flex-start; }
+.drawer { animation: drawer-in-left 0.24s var(--ease); }
+@keyframes drawer-in-left {
+  from { transform: translateX(-16px); opacity: 0.4; }
+  to   { transform: translateX(0);     opacity: 1; }
+}

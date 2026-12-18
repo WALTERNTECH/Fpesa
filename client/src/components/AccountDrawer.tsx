@@ -1,39 +1,36 @@
-import { useEffect, useMemo } from 'react';
+import { useEffect } from 'react';
 import { useApp } from '../store/app';
 import { useInstall } from '../lib/pwa';
-import { unrealisedProfit } from '../lib/pnl';
-import { usd, displayPhone, initials } from '../lib/format';
+import { displayPhone, initials } from '../lib/format';
 import {
-  BrandMark,
   IconArrowDown,
   IconArrowUp,
   IconChart,
   IconDownload,
   IconLogout,
   IconRefresh,
-  IconClose,
+  IconBolt,
+  IconTelegram,
 } from './Icons';
+import type { Screen } from '../lib/screens';
 
-type Props = { onClose: () => void };
+type Props = { onClose: () => void; onGo: (s: Screen) => void };
 
 /**
- * The account panel behind the menu button.
+ * The menu behind the three lines.
  *
- * Built to answer, without tapping anything, the questions a platform is
- * expected to answer on one screen: whose account this is, what the money is
- * doing right now, and where the record lives. Before this the balance was a
- * single number in the header and the statement had no way in at all.
+ * It opens on the account rather than on a list of links: who this is, which
+ * account it is, and the way to switch — because on a platform with a demo
+ * and a live account side by side, which one you are on is the single most
+ * expensive thing to be wrong about.
  *
- * The figures follow the way the ledger actually works rather than copying a
- * margin platform's labels. A stake is taken out of the balance the moment a
- * position opens — so free cash and equity are genuinely different numbers
- * here, and showing only one of them would misstate the account whenever a
- * trade is running.
+ * The figures are not repeated here. They have a screen of their own now, and
+ * a balance in two places is a balance that will eventually disagree with
+ * itself.
  */
-export function AccountDrawer({ onClose }: Props): JSX.Element {
+export function AccountDrawer({ onClose, onGo }: Props): JSX.Element {
   const {
-    user, accountMode, setAccountMode, openModal, logout, resetDemo,
-    openTrades, price, symbol, instruments, config, toUsd,
+    user, accountMode, setAccountMode, openModal, logout, resetDemo, scanBusy,
   } = useApp();
   const { available: canInstall, canPrompt, install } = useInstall();
 
@@ -50,148 +47,115 @@ export function AccountDrawer({ onClose }: Props): JSX.Element {
     };
   }, [onClose]);
 
-  const balance = user ? (accountMode === 'demo' ? user.demoBalance : user.realBalance) : 0;
-
-  // Positions are marked against their own market, not the one on screen —
-  // the same rule the positions list follows, for the same reason.
-  const { staked, floating } = useMemo(() => {
-    let staked = 0;
-    let floating = 0;
-    for (const t of openTrades) {
-      if (t.accountMode !== accountMode) continue;
-      const summary = instruments.find((i) => i.symbol === t.symbol);
-      const fromConfig = config.instruments.find((i) => i.symbol === t.symbol);
-      const spot = t.symbol === symbol ? price : (summary?.price ?? 0);
-      const precision = summary?.precision ?? fromConfig?.precision ?? 2;
-      staked += t.stake;
-      floating += spot ? unrealisedProfit(t, spot, precision) : 0;
-    }
-    return { staked, floating };
-  }, [openTrades, accountMode, instruments, config.instruments, symbol, price]);
-
-  // Balance is what is free; the stake is already out of it. Equity puts the
-  // running positions back on top, so it is what the account is worth if every
-  // open trade settled at this instant.
-  const equity = balance + staked + floating;
-
   const go = (fn: () => void) => () => {
     onClose();
     fn();
   };
 
+  const isDemo = accountMode === 'demo';
+
   return (
     <div className="drawer-wrap" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
-      <aside className="drawer" role="dialog" aria-modal="true" aria-label="Account">
-        <header className="drawer-head">
-          <span className="drawer-brand">
-            <BrandMark size={20} />
-            <span className="brand-word"><em>F</em>pesa</span>
-          </span>
-          <button className="modal-close" onClick={onClose} aria-label="Close">
-            <IconClose size={18} />
-          </button>
-        </header>
-
+      <aside className="drawer" role="dialog" aria-modal="true" aria-label="Menu">
         {user ? (
-          <>
-            <div className="drawer-id">
-              <span className="avatar self lg">{initials(user.username)}</span>
-              <div>
-                <div className="n">{user.username}</div>
-                <div className="p">{displayPhone(user.phone)}</div>
-              </div>
-              <span className={'mode-tag ' + accountMode}>
-                {accountMode === 'demo' ? 'Demo' : 'Live'}
-              </span>
+          <header className="dw-account">
+            <span className="avatar self lg">{initials(user.username)}</span>
+            <div className="dw-who">
+              <div className="n">{user.username}</div>
+              <div className="p">{displayPhone(user.phone)} · Fpesa {isDemo ? 'Demo' : 'Live'}</div>
             </div>
-
-            <div className="drawer-equity">
-              <span className="k">Equity</span>
-              <span className="v tnum">{usd(toUsd(equity))}</span>
+            {isDemo && <span className="dw-flag">Demo</span>}
+          </header>
+        ) : (
+          <header className="dw-account guest">
+            <div className="dw-who">
+              <div className="n">Not signed in</div>
+              <div className="p">Fpesa · Synthetic indices</div>
             </div>
+          </header>
+        )}
 
-            <dl className="drawer-figs">
-              <div>
-                <dt>Balance</dt>
-                <dd className="tnum">{usd(toUsd(balance))}</dd>
-              </div>
-              <div>
-                <dt>In trades</dt>
-                <dd className="tnum">{usd(toUsd(staked))}</dd>
-              </div>
-              <div>
-                <dt>Open P&amp;L</dt>
-                <dd className={'tnum ' + (floating >= 0 ? 'up' : 'down')}>
-                  {floating >= 0 ? '+' : '−'}
-                  {usd(toUsd(Math.abs(floating)))}
-                </dd>
-              </div>
-              <div>
-                <dt>Positions</dt>
-                <dd className="tnum">{openTrades.filter((t) => t.accountMode === accountMode).length}</dd>
-              </div>
-            </dl>
+        {user && (
+          <button className="dw-switch" onClick={go(() => setAccountMode(isDemo ? 'real' : 'demo'))}>
+            <IconRefresh size={15} />
+            Switch to {isDemo ? 'live' : 'demo'} account
+          </button>
+        )}
 
-            <nav className="drawer-nav">
+        <nav className="dw-nav">
+          <button onClick={go(() => onGo('charts'))}>
+            <IconChart size={18} />
+            Trade
+          </button>
+          <button onClick={go(() => onGo('quotes'))}>
+            <IconRefresh size={18} />
+            Markets
+          </button>
+          <button onClick={go(() => onGo('history'))}>
+            <IconChart size={18} />
+            History
+          </button>
+          <button onClick={go(() => openModal('auto'))}>
+            <IconBolt size={18} />
+            {scanBusy ? 'Scanning…' : 'Fpesa Auto'}
+          </button>
+
+          {user && (
+            <>
+              <div className="dw-sep" />
               <button onClick={go(() => openModal('deposit'))}>
-                <IconArrowDown size={16} />
+                <IconArrowDown size={18} />
                 Deposit
               </button>
               <button onClick={go(() => openModal('withdraw'))}>
-                <IconArrowUp size={16} />
+                <IconArrowUp size={18} />
                 Withdraw
               </button>
-              <button onClick={go(() => openModal('history'))}>
-                <IconChart size={16} />
-                History
-              </button>
-
-              <div className="menu-sep" />
-
-              <button onClick={go(() => setAccountMode(accountMode === 'demo' ? 'real' : 'demo'))}>
-                <IconRefresh size={16} />
-                Switch to {accountMode === 'demo' ? 'live' : 'demo'}
-              </button>
-              {accountMode === 'demo' && (
+              {isDemo && (
                 <button onClick={go(() => void resetDemo())}>
-                  <IconRefresh size={16} />
+                  <IconRefresh size={18} />
                   Reset demo balance
                 </button>
               )}
-              {canInstall && (
-                <button
-                  className="accent"
-                  onClick={go(() => {
-                    if (canPrompt) void install();
-                    else document.querySelector('.install-sheet')?.scrollIntoView({ block: 'center' });
-                  })}
-                >
-                  <IconDownload size={16} />
-                  Install app
-                </button>
-              )}
+            </>
+          )}
 
-              <div className="menu-sep" />
+          <div className="dw-sep" />
+          <a href="https://t.me/KRYPTONinv" target="_blank" rel="noreferrer">
+            <IconTelegram size={18} />
+            Support
+          </a>
+          {canInstall && (
+            <button
+              className="accent"
+              onClick={go(() => {
+                if (canPrompt) void install();
+                else document.querySelector('.install-sheet')?.scrollIntoView({ block: 'center' });
+              })}
+            >
+              <IconDownload size={18} />
+              Install app
+            </button>
+          )}
 
+          {user ? (
+            <>
+              <div className="dw-sep" />
               <button className="danger" onClick={go(() => void logout())}>
-                <IconLogout size={16} />
+                <IconLogout size={18} />
                 Log out
               </button>
-            </nav>
-          </>
-        ) : (
-          <div className="drawer-guest">
-            <p className="muted">Log in to see your balance and your statement.</p>
-            <button className="btn btn-primary" onClick={go(() => openModal('login'))}>Log in</button>
-            <button className="btn btn-ghost" onClick={go(() => openModal('register'))}>Create account</button>
-          </div>
-        )}
+            </>
+          ) : (
+            <>
+              <div className="dw-sep" />
+              <button onClick={go(() => openModal('login'))}>Log in</button>
+              <button className="accent" onClick={go(() => openModal('register'))}>Create account</button>
+            </>
+          )}
+        </nav>
 
-        {/* There is no broker behind this account, so the panel names the
-            platform rather than borrowing a counterparty's credibility — and
-            it does not invent a legal entity the rest of the app never
-            claims. The line under the figures is the app's own warning. */}
-        <footer className="drawer-foot">
+        <footer className="dw-foot">
           <span>Fpesa · Synthetic indices</span>
           <span className="muted">You can lose the full amount you stake on a trade.</span>
         </footer>

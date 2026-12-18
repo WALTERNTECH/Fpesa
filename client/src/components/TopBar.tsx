@@ -1,4 +1,6 @@
 import { useApp } from '../store/app';
+import { useOpenPnl } from '../lib/openPnl';
+import { usd } from '../lib/format';
 import { IconMenu, IconArrowDown } from './Icons';
 import type { Screen } from '../lib/screens';
 
@@ -18,8 +20,11 @@ type Props = {
  * were one widget, which meant a trader could not reach the account without
  * aiming at a number that changes four times a second.
  */
-export function TopBar({ title, onMenu, tools }: Props): JSX.Element {
-  const { user, openModal } = useApp();
+export function TopBar({ screen, title, onMenu, tools }: Props): JSX.Element {
+  const { user, openModal, toUsd } = useApp();
+  // MT5 puts the running total under the word Trade, and only there.
+  const { total, counted } = useOpenPnl();
+  const showPnl = screen === 'trade' && counted > 0;
 
   return (
     <header className="topbar">
@@ -27,7 +32,15 @@ export function TopBar({ title, onMenu, tools }: Props): JSX.Element {
         <IconMenu size={22} />
       </button>
 
-      <h1 className="tb-title">{title}</h1>
+      <div className="tb-head">
+        <h1 className="tb-title">{title}</h1>
+        {showPnl && (
+          <span className={'tb-pnl tnum ' + (total >= 0 ? 'up' : 'down')}>
+            {total >= 0 ? '' : '−'}
+            {usd(toUsd(Math.abs(total)))}
+          </span>
+        )}
+      </div>
 
       <div className="tb-tools">
         {tools}

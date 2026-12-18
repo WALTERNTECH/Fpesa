@@ -59,8 +59,8 @@ export function OpenPositions(): JSX.Element | null {
 
   return (
     <div className="mt-pane">
-      <div className="mt-day-head">
-        <span>Open positions</span>
+      <div className="pos-bar">
+        <span>Positions</span>
         <span className="tnum">{openTrades.length}</span>
       </div>
 
@@ -100,33 +100,32 @@ export function OpenPositions(): JSX.Element | null {
         const winning = profit !== null && profit > 0;
 
         return (
-          <article className="mt-row pos" key={trade.id}>
-            <div className="mt-r1">
-              <span className="mt-sym">{trade.symbol}</span>
-              <span className={'mt-side ' + (trade.direction === 'BUY' ? 'buy' : 'sell')}>
-                {what}
-              </span>
-              <span className="mt-stake tnum">{usd(toUsd(trade.stake))}</span>
+          <article className="pos-row" key={trade.id}>
+            <div className="pos-main">
+              <div className="pos-head">
+                <span className="pos-sym">{trade.symbol},</span>
+                <span className={'pos-side ' + (trade.direction === 'BUY' ? 'buy' : 'sell')}>
+                  {what} {usd(toUsd(trade.stake))}
+                </span>
+              </div>
+              <div className="pos-prices tnum">
+                {fmtPrice(trade.entryPrice)} → {spot > 0 ? fmtPrice(spot) : '—'}
+                {binary && spot > 0 && trade.tradeType !== 'DIGITAL' && (
+                  <> · {lastDigit(spot, market.precision)}</>
+                )}
+              </div>
+            </div>
+            <div className="pos-right">
               {profit === null ? (
-                <span className="mt-settling">Settling</span>
+                <span className="pos-settling">settling</span>
               ) : (
-                <span className={'mt-pnl tnum ' + (winning ? 'up' : 'down')}>
-                  {winning ? '+' : '−'}
+                <span className={'pos-pnl tnum ' + (winning ? 'up' : 'down')}>
+                  {winning ? '' : '−'}
                   {usd(toUsd(Math.abs(profit)))}
                 </span>
               )}
-            </div>
-            <div className="mt-r2">
-              <span className={'mt-clock tnum' + (expired ? ' done' : '')}>
+              <span className={'pos-clock tnum' + (expired ? ' done' : '')}>
                 {expired ? '0s' : seconds + 's'}
-              </span>
-              <span className="tnum">
-                {fmtPrice(trade.entryPrice)} → {spot > 0 ? fmtPrice(spot) : '—'}
-              </span>
-              <span className="tnum">
-                {binary && spot > 0 && trade.tradeType !== 'DIGITAL'
-                  ? 'digit ' + lastDigit(spot, market.precision)
-                  : trade.durationSec + 's'}
               </span>
             </div>
           </article>

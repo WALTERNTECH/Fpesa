@@ -3921,3 +3921,113 @@ select {
   text-transform: uppercase;
   color: var(--subtle);
 }
+
+/* ===========================================================================
+   Positions, as MT5 writes them
+   ---------------------------------------------------------------------------
+   "SYMBOL, side volume" on the first line, entry and current beneath it, and
+   the money hard right. The side carries the colour, not the row.
+   ========================================================================= */
+.pos-bar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 9px var(--gutter);
+  background: var(--surface-sunk);
+  border-top: 1px solid var(--line-strong);
+  border-bottom: 1px solid var(--line-strong);
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--ink-2);
+}
+.pos-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 9px var(--gutter);
+  background: var(--white);
+  border-bottom: 1px solid var(--line);
+}
+.pos-main { min-width: 0; }
+.pos-head {
+  display: flex;
+  align-items: baseline;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+.pos-sym { font-size: 14.5px; font-weight: 700; color: var(--ink); }
+.pos-side { font-size: 14.5px; font-weight: 600; }
+.pos-side.buy { color: var(--blue); }
+.pos-side.sell { color: var(--down); }
+.pos-prices { margin-top: 2px; font-size: 12.5px; color: var(--subtle); }
+.pos-right {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 1px;
+  flex-shrink: 0;
+}
+.pos-pnl { font-size: 17px; font-weight: 700; line-height: 1.1; }
+.pos-pnl.up { color: var(--up); }
+.pos-pnl.down { color: var(--down); }
+.pos-settling { font-size: 12px; font-weight: 600; color: var(--subtle); }
+.pos-clock { font-size: 11.5px; font-weight: 650; color: var(--blue); }
+.pos-clock.done { color: var(--subtle); }
+
+/* The running total under the title, the way MT5 stacks it. */
+.tb-head { display: flex; flex-direction: column; gap: 0; min-width: 0; flex: 1; }
+.tb-pnl { font-size: 13px; font-weight: 700; line-height: 1.15; margin-top: -1px; }
+.tb-pnl.up { color: var(--up); }
+.tb-pnl.down { color: var(--down); }
+.tab-bal.live.up { background: var(--up-soft); color: var(--up); }
+.tab-bal.live.down { background: var(--down-soft); color: var(--down); }
+
+/* ===========================================================================
+   Solid, last word
+   ---------------------------------------------------------------------------
+   Hairlines were rgba over a tinted background, so every divider was a
+   different grey depending on what sat behind it, and all of them were pale.
+   Solid hex values mean a line is the same line everywhere and is actually
+   visible on a phone outdoors. Panels sit on white rather than on a tint, so
+   a row and its background are one surface instead of a card floating on a
+   page, and nothing in the shell casts a shadow.
+   ========================================================================= */
+:root {
+  --line: #e2e8f0;
+  --line-strong: #c8d2e0;
+  --surface-2: #eaf0f8;
+  --surface-sunk: #f1f5fa;
+}
+
+body { background: var(--white); }
+.shell-body { background: var(--white); }
+
+/* A terminal has no floating furniture. */
+.shell .card,
+.shell .mt-pane,
+.shell .panel {
+  box-shadow: none;
+}
+
+.topbar {
+  background: var(--white);
+  border-bottom: 1px solid var(--line-strong);
+  box-shadow: none;
+}
+.tabbar {
+  background: var(--white);
+  border-top: 1px solid var(--line-strong);
+  box-shadow: none;
+}
+
+/* Solid fills, no gradients and no glow. */
+.btn-primary {
+  background: var(--blue);
+  box-shadow: none;
+}
+.btn-primary:active:not(:disabled) { background: var(--blue-dark, #1b4fd8); }
+.tb-deposit { box-shadow: none; }
+.tk-go { box-shadow: none; }
+.tk-go.up { background: var(--up); }
+.tk-go.down { background: var(--down); }

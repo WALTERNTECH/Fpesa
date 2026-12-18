@@ -53,9 +53,7 @@ export function ChartScreen({ onGo }: Props): JSX.Element {
 
       <TradeTicket />
 
-      <p className="risk-note">
-        Trading carries risk. You can lose the full amount you stake on a trade.
-      </p>
+      <p className="risk-note">Capital at risk</p>
     </div>
   );
 }

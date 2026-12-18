@@ -1,5 +1,6 @@
 import { useApp } from '../store/app';
 import { usd } from '../lib/format';
+import { useOpenPnl } from '../lib/openPnl';
 import type { Screen } from '../lib/screens';
 
 type Props = { screen: Screen; onGo: (s: Screen) => void };
@@ -51,6 +52,9 @@ function History(): JSX.Element {
 export function TabBar({ screen, onGo }: Props): JSX.Element {
   const { user, accountMode, toUsd } = useApp();
   const balance = user ? (accountMode === 'demo' ? user.demoBalance : user.realBalance) : 0;
+  // While a position is open MT5 shows what it is doing to you, not what you
+  // started with. With none open the balance is the useful number again.
+  const { total, counted } = useOpenPnl();
 
   const item = (id: Screen, label: string, Icon: () => JSX.Element) => (
     <button
@@ -75,7 +79,17 @@ export function TabBar({ screen, onGo }: Props): JSX.Element {
         onClick={() => onGo('trade')}
       >
         <Trade />
-        <span className="tab-bal tnum">{user ? usd(toUsd(balance)) : 'Trade'}</span>
+        <span
+          className={
+            'tab-bal tnum' + (counted > 0 ? (total >= 0 ? ' live up' : ' live down') : '')
+          }
+        >
+          {!user
+            ? 'Trade'
+            : counted > 0
+              ? (total >= 0 ? '' : '−') + usd(toUsd(Math.abs(total)))
+              : usd(toUsd(balance))}
+        </span>
       </button>
 
       {item('history', 'History', History)}

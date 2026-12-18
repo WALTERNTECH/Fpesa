@@ -3,7 +3,7 @@ import { env } from '../env.js';
 /**
  * The tradeable instruments.
  *
- * Five synthetic volatility indices, each a driftless geometric walk generated
+ * A family of synthetic volatility indices, each a driftless geometric walk generated
  * from its own committed seed. They differ in exactly one property: how far
  * price travels per second. That single number is what makes V10 a slow crawl
  * and V100 a whipsaw, and it is the whole reason a trader would pick one over
@@ -34,7 +34,7 @@ import { env } from '../env.js';
 export type Instrument = {
   symbol: string;
   name: string;
-  /** Index number in the family — 10, 25, 50, 75, 100. */
+  /** Index number in the family — 10 through 250. */
   volatility: number;
   /** Fraction-of-price standard deviation per sqrt(second). */
   sigma: number;
@@ -71,16 +71,28 @@ function build(
 }
 
 /**
- * Base prices are deliberately unlike one another. Five charts that all start
- * at the same number look like one instrument drawn five times, and a trader
+ * Base prices are deliberately unlike one another. Charts that all start at
+ * the same number look like one instrument drawn many times, and a trader
  * flicking between them should be able to tell instantly which one they are on.
+ *
+ * Adding one is a parameter, not a product: an instrument is its volatility
+ * index, and the multiplier scaling below keeps the odds identical across the
+ * whole family. A new row changes how the chart moves and nothing else.
  */
 export const INSTRUMENTS: Instrument[] = [
   build(10, 6500, 3),
+  build(15, 4750, 3),
   build(25, 3200, 3),
+  build(30, 2100, 3),
+  build(40, 780, 3),
   build(50, 1850, 2),
+  build(60, 5600, 2),
   build(75, 9400, 2),
+  build(90, 12800, 2),
   build(100, env.synth.basePrice, 2),
+  build(150, 430, 3),
+  build(200, 7250, 2),
+  build(250, 15600, 2),
 ];
 
 const BY_SYMBOL = new Map(INSTRUMENTS.map((i) => [i.symbol, i]));

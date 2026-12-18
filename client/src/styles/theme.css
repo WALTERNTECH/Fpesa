@@ -4088,3 +4088,14 @@ body { background: var(--white); }
   color: var(--ink-2);
   font-weight: 700;
 }
+
+/* The length the position was actually opened for, on the row itself. */
+.pos-len {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  color: var(--ink-2);
+  background: var(--surface-2);
+  padding: 1px 6px;
+  border-radius: 4px;
+}

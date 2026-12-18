@@ -247,7 +247,31 @@ export function AppProvider({ children }: { children: ReactNode }): JSX.Element 
   const [modal, setModal] = useState<ModalKind>(null);
   const [toasts, setToasts] = useState<Toast[]>([]);
   const [stake, setStake] = useState<string>(String(DEFAULT_CONFIG.minStakeUsd));
-  const [duration, setDuration] = useState<number>(10);
+  /**
+   * The ticket's duration, remembered across reloads.
+   *
+   * It used to reset to ten seconds on every boot. That is a sensible default
+   * for a first visit and a trap after one: the app now reloads itself when a
+   * new build ships, and silently moving a trader's chosen duration back to
+   * the shortest one while they are mid-session is how a five-minute position
+   * becomes a ten-second one.
+   */
+  const [duration, setDurationState] = useState<number>(() => {
+    try {
+      const saved = Number(window.localStorage.getItem('fpesa.duration'));
+      return Number.isFinite(saved) && saved > 0 ? saved : 10;
+    } catch {
+      return 10;
+    }
+  });
+  const setDuration = useCallback((seconds: number) => {
+    setDurationState(seconds);
+    try {
+      window.localStorage.setItem('fpesa.duration', String(seconds));
+    } catch {
+      // Private mode: the choice simply does not outlive the session.
+    }
+  }, []);
   const [tradeType, setTradeType] = useState<TradeType>('SCALED');
   const [winRate, setWinRate] = useState<number>(0.7);
   const [digitalQuote, setDigitalQuote] = useState<DigitalQuote | null>(null);
@@ -327,8 +351,15 @@ export function AppProvider({ children }: { children: ReactNode }): JSX.Element 
         if (cfg.value.digitsEnabled) setTradeType('DIGITS_OVER');
         if (cfg.value.desk) setDesk(cfg.value.desk);
         setStake(String(cfg.value.minStakeUsd));
-        if (cfg.value.durations.includes(10)) setDuration(10);
-        else if (cfg.value.durations[0]) setDuration(cfg.value.durations[0]);
+        // Keep what the trader last chose, as long as it is still offered.
+        // Only fall back when it is not.
+        setDurationState((prev) =>
+          cfg.value.durations.includes(prev)
+            ? prev
+            : cfg.value.durations.includes(10)
+              ? 10
+              : (cfg.value.durations[0] ?? prev)
+        );
         opening = cfg.value.symbol;
         if (remembered && cfg.value.instruments.some((i) => i.symbol === remembered)) {
           opening = remembered;

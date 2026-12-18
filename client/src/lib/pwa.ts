@@ -28,15 +28,58 @@ if (typeof window !== 'undefined') {
   });
 }
 
+/** Set once, so the reload below can never become a loop. */
+let reloading = false;
+
+/**
+ * Registers the worker and keeps the running page on the shipped build.
+ *
+ * Registering alone was not enough, and the gap was not theoretical. The
+ * worker calls skipWaiting and claim, so a deploy takes over the *worker*
+ * immediately — but a page that is already open keeps the JavaScript it
+ * booted with until something reloads it, and an installed app is almost
+ * never closed. A trader sat on a build from before a release, tapped a
+ * duration that release had added, and placed a trade at the old default
+ * instead. Nothing in the app told them, because as far as that build was
+ * concerned nothing was wrong.
+ *
+ * So: ask for an update when the app is opened and whenever it comes back to
+ * the foreground, and reload once when a new worker actually takes control.
+ * controllerchange also fires the first time a worker claims an uncontrolled
+ * page, which is not a new version — that case is excluded by only arming the
+ * reload when a controller was already present.
+ */
 export function registerServiceWorker(): void {
   if (!('serviceWorker' in navigator)) return;
 
+  const hadController = navigator.serviceWorker.controller !== null;
+
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (!hadController || reloading) return;
+    reloading = true;
+    window.location.reload();
+  });
+
   const go = (): void => {
-    navigator.serviceWorker.register('/sw.js').catch(() => {
-      // Only offline support is lost; the app itself still runs. Some embedded
-      // and locked-down browsers refuse workers outright, which is not an error
-      // worth surfacing to a trader.
-    });
+    navigator.serviceWorker
+      .register('/sw.js')
+      .then((reg) => {
+        const check = (): void => {
+          reg.update().catch(() => undefined);
+        };
+        check();
+        // Coming back to the app is exactly when a trader is about to act on
+        // it, so it is the right moment to find out the build is stale.
+        document.addEventListener('visibilitychange', () => {
+          if (document.visibilityState === 'visible') check();
+        });
+        window.setInterval(check, 15 * 60 * 1000);
+      })
+      .catch(() => {
+        // Only offline support is lost; the app itself still runs. Some
+        // embedded and locked-down browsers refuse workers outright, which is
+        // not an error worth surfacing to a trader.
+      });
   };
 
   // Waiting on 'load' keeps registration off the critical path, but the event

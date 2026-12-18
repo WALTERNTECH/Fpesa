@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { useApp, useTick } from '../store/app';
-import { usd, price as fmtPrice } from '../lib/format';
+import { usd, price as fmtPrice, durationLabel } from '../lib/format';
 import { isDigitTrade, lastDigit, unrealisedProfit } from '../lib/pnl';
 
 /**
@@ -107,6 +107,7 @@ export function OpenPositions(): JSX.Element | null {
                 <span className={'pos-side ' + (trade.direction === 'BUY' ? 'buy' : 'sell')}>
                   {what} {usd(toUsd(trade.stake))}
                 </span>
+                <span className="pos-len">{durationLabel(trade.durationSec)}</span>
               </div>
               <div className="pos-prices tnum">
                 {fmtPrice(trade.entryPrice)} → {spot > 0 ? fmtPrice(spot) : '—'}

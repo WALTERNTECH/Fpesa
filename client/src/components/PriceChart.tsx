@@ -187,7 +187,14 @@ export function PriceChart(): JSX.Element {
         }
 
         barRef.current = res.candles[res.candles.length - 1] ?? null;
-        chartRef.current?.timeScale().scrollToRealTime();
+
+        // The time scale survives a series being swapped, so switching to
+        // candles inherited whatever logical range the line was on and could
+        // land on a single bar. Put the window back to a readable width
+        // before scrolling to the live edge.
+        const scale = chartRef.current?.timeScale();
+        scale?.applyOptions({ barSpacing: 8 });
+        scale?.scrollToRealTime();
       } catch {
         // Leave whatever is already plotted rather than blanking the chart.
       }

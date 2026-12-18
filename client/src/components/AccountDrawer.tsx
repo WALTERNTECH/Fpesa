@@ -157,7 +157,6 @@ export function AccountDrawer({ onClose, onGo }: Props): JSX.Element {
 
         <footer className="dw-foot">
           <span>Fpesa · Synthetic indices</span>
-          <span className="dw-build tnum">Build {__BUILD__}</span>
         </footer>
       </aside>
     </div>

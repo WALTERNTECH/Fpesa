@@ -4100,5 +4100,17 @@ body { background: var(--white); }
   border-radius: 4px;
 }
 
-/* Three products in the switch rather than two. */
-.tk-type.three button { font-size: 12.5px; padding-left: 4px; padding-right: 4px; }
+/* Three products in the switch rather than two: one row of equal thirds,
+   not two rows with the odd one out sitting on its own. */
+.tk-type.three {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  flex-wrap: nowrap;
+}
+.tk-type.three button {
+  font-size: 12px;
+  padding-left: 2px;
+  padding-right: 2px;
+  white-space: nowrap;
+  min-width: 0;
+}

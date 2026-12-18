@@ -4031,3 +4031,60 @@ body { background: var(--white); }
 .tk-go { box-shadow: none; }
 .tk-go.up { background: var(--up); }
 .tk-go.down { background: var(--down); }
+
+/* ===========================================================================
+   No frosted glass
+   ---------------------------------------------------------------------------
+   The remaining "not an app" feel was backdrop-filter: blur() over
+   translucent white. Frosted glass is a web-page look — it tells you there is
+   a document behind the chrome. A terminal has no document behind it, and MT5
+   has none of it anywhere. Every surface is opaque, and the scrim behind a
+   sheet is a flat dim rather than a blur.
+   ========================================================================= */
+.overlay,
+.ad-overlay,
+.auto-veil,
+.chart-zoom button,
+.topbar,
+.tabbar {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+.overlay { background: rgba(8, 12, 20, 0.52); }
+.chart-zoom button { background: var(--white); border: 1px solid var(--line-strong); }
+
+.modal,
+.sheet,
+.dw-panel,
+.drawer {
+  background: var(--white);
+  box-shadow: none;
+  border: 1px solid var(--line-strong);
+}
+
+/* Secondary surfaces were a hair off white, so a filled control and the panel
+   under it read as the same thing. They are now distinct at a glance. */
+:root {
+  --surface-2: #e5ecf6;
+  --surface-sunk: #eef3f9;
+}
+
+/* Eight durations do not fit a phone row, so the row scrolls rather than
+   wrapping into a block that pushes the buttons off screen. */
+.tk-chips {
+  display: flex;
+  gap: 6px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
+}
+.tk-chips::-webkit-scrollbar { display: none; }
+.tk-chips button { flex: 0 0 auto; min-width: 48px; }
+
+/* Field labels were a pale grey that disappeared outdoors. */
+.tk-k,
+.mt-totals .k,
+.mt-life-head {
+  color: var(--ink-2);
+  font-weight: 700;
+}

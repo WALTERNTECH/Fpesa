@@ -102,7 +102,7 @@ export function toPublicTrade(row: TradeRow): PublicTrade {
   };
 }
 
-export const ALLOWED_DURATIONS = [5, 10, 15, 30, 60] as const;
+export const ALLOWED_DURATIONS = [5, 10, 15, 30, 60, 120, 180, 300] as const;
 export type Duration = (typeof ALLOWED_DURATIONS)[number];
 
 /**
@@ -118,8 +118,26 @@ const MULTIPLIERS: Map<number, number> = (() => {
     const m = Number(mult);
     if (Number.isFinite(s) && Number.isFinite(m) && m > 0) map.set(s, m);
   }
+
+  /**
+   * A duration the environment did not name is filled in from the law the
+   * named ones already follow, not from a flat constant.
+   *
+   * Price travels `sigma * sqrt(T)`, and the stop-out sits a move of
+   * `1 / multiplier` away, so holding `multiplier * sqrt(T)` constant is what
+   * keeps the stop-out the same number of standard deviations away at every
+   * length. The shipped values obey it: 2000 at 5s gives 1414 at 10s, 1155 at
+   * 15s, 816 at 30s, 577 at 60s, and they are set a shade under each of those.
+   *
+   * The old fallback was a flat 1000 for anything unnamed. On a five-minute
+   * position that puts the stop-out 0.1% away when the market travels 0.156%
+   * in that time — under one standard deviation, so it would stop out almost
+   * on contact. An environment variable listing only the short durations would
+   * have shipped exactly that.
+   */
+  const anchor = map.get(5) ?? 2000;
   for (const d of ALLOWED_DURATIONS) {
-    if (!map.has(d)) map.set(d, 1000);
+    if (!map.has(d)) map.set(d, Math.round(anchor * Math.sqrt(5 / d)));
   }
   return map;
 })();

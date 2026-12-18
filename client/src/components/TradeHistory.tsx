@@ -140,9 +140,6 @@ export function TradeHistory(): JSX.Element {
     );
   }
 
-  const w = data?.window;
-  const life = data?.lifetime;
-
   return (
     <div className="mt-pane">
       {/* Filters above the record, the way a terminal puts them: the period
@@ -186,27 +183,6 @@ export function TradeHistory(): JSX.Element {
             <option key={i.symbol} value={i.symbol}>{i.symbol}</option>
           ))}
         </select>
-      </div>
-
-      <div className="mt-totals">
-        <div>
-          <span className="k">Profit</span>
-          <span className={'v tnum ' + ((w?.netProfit ?? 0) >= 0 ? 'up' : 'down')}>
-            {w ? signed(w.netProfit) : '—'}
-          </span>
-        </div>
-        <div>
-          <span className="k">Trades</span>
-          <span className="v tnum">{w?.trades ?? 0}</span>
-        </div>
-        <div>
-          <span className="k">Won</span>
-          <span className="v tnum">{w ? w.wins + '/' + w.losses : '—'}</span>
-        </div>
-        <div>
-          <span className="k">Volume</span>
-          <span className="v tnum">{w ? money(w.volume) : '—'}</span>
-        </div>
       </div>
 
       {loading && <Skeleton rows={6} />}
@@ -256,23 +232,6 @@ export function TradeHistory(): JSX.Element {
         );
       })}
 
-      {accountMode === 'real' && life && (
-        <div className="mt-life">
-          <div className="mt-life-head">Lifetime</div>
-          <div className="mt-life-grid">
-            <div><span className="k">Deposited</span><span className="v tnum">{money(life.deposits)}</span></div>
-            <div><span className="k">Withdrawn</span><span className="v tnum">{money(life.withdrawals)}</span></div>
-            <div><span className="k">Balance</span><span className="v tnum">{money(life.balance)}</span></div>
-            <div><span className="k">Trades</span><span className="v tnum">{life.trades}</span></div>
-          </div>
-          <div className="mt-life-net">
-            <span className="k">Against everything paid in</span>
-            <span className={'v tnum ' + (life.netVsDeposits >= 0 ? 'up' : 'down')}>
-              {signed(life.netVsDeposits)}
-            </span>
-          </div>
-        </div>
-      )}
     </div>
   );
 }

@@ -137,7 +137,7 @@ export const env = {
    * 80) without making it the normal outcome. Retune these if you swap in a
    * price feed with different volatility.
    */
-  multipliers: str('TRADE_MULTIPLIERS', '5:2000,10:1400,15:1150,30:800,60:575'),
+  multipliers: str('TRADE_MULTIPLIERS', '5:2000,10:1400,15:1150,30:800,60:575,120:405,180:330,300:255'),
   /** Profit ceiling as a multiple of stake. Caps the operator's liability. */
   maxProfitMultiple: num('TRADE_MAX_PROFIT_MULTIPLE', 3),
   /**

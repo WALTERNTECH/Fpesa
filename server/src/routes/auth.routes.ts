@@ -13,6 +13,7 @@ import {
   verifyPassword,
 } from '../lib/auth.js';
 import { toKes, usdKes } from '../services/fx.js';
+import { sendWelcome } from '../services/mailer.js';
 
 export const authRouter = Router();
 
@@ -47,6 +48,10 @@ const registerSchema = z
   .object({
     username: usernameRule,
     phone: z.string().trim().min(9, 'Enter your M-Pesa phone number.'),
+    // Optional, and empty is a real answer. Accounts opened before this
+    // existed have no address, so an email cannot be a requirement for
+    // having an account — only for being reachable by mail.
+    email: z.string().trim().email('Enter a valid email address.').optional().or(z.literal('')),
     password: passwordRule,
     confirmPassword: z.string(),
   })
@@ -117,11 +122,13 @@ authRouter.post('/register', attemptLimiter, async (req, res) => {
 
   const passwordHash = await hashPassword(password);
   const demoBalance = await demoStartingKes();
+  const email = parsed.data.email?.trim().toLowerCase() || null;
   const { data, error } = await db
     .from('users')
     .insert({
       username,
       phone,
+      email,
       password_hash: passwordHash,
       demo_balance: demoBalance,
       real_balance: 0,
@@ -144,6 +151,17 @@ authRouter.post('/register', attemptLimiter, async (req, res) => {
   }
 
   const user = toSessionUser(data as never);
+
+  // Awaited rather than fired and forgotten: on a serverless deploy the
+  // function is killed once the response is written, so an unawaited send
+  // simply never happens. It is bounded and cannot fail the registration —
+  // the account exists either way, and a mailbox problem is not the new
+  // trader's problem.
+  if (email) {
+    const welcome = await sendWelcome(email, user.username);
+    if (!welcome.sent) console.error('[auth] welcome mail not sent:', welcome.reason);
+  }
+
   res.cookie(SESSION_COOKIE, signToken(user.id), sessionCookieOptions());
   res.status(201).json({ user, demoCredited: demoBalance });
 });

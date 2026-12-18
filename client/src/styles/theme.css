@@ -3011,3 +3011,12 @@ select {
 .pill.bad { background: var(--down-soft); color: var(--down); }
 
 .pad { padding: 18px 2px; }
+
+.opt {
+  font-weight: 500;
+  font-size: 11px;
+  color: var(--subtle);
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  margin-left: 6px;
+}

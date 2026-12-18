@@ -10,6 +10,9 @@ import { priceFeed, SYMBOL } from '../services/prices.js';
 import { ALLOWED_DURATIONS, multiplierFor } from '../services/trading.js';
 import { winRateAt as sharedWinRateAt } from '../lib/stats.js';
 import { paymentsRouter } from './payments.routes.js';
+import { mailConfig } from '../services/mail-config.js';
+import { sendTest } from '../services/mailer.js';
+import { mailTemplates, PLACEHOLDERS, DEFAULTS, type TemplateKey } from '../services/mail-templates.js';
 
 export const adminRouter = Router();
 
@@ -1153,3 +1156,157 @@ function normalCdf(z: number): number {
  * everything above.
  */
 adminRouter.use('/payments', paymentsRouter);
+
+
+/**
+ * The mailbox outgoing mail is sent from.
+ *
+ * Read-back never includes the password — only whether one is stored. An
+ * endpoint that echoes a mailbox password back turns it into something any
+ * console session, and anything that can read a console session, can take.
+ */
+adminRouter.get('/mail', async (_req, res) => {
+  if (!mailConfig.isLoaded()) await mailConfig.load();
+  res.json({ mail: mailConfig.publicView(), missing: mailConfig.missing() });
+});
+
+adminRouter.post('/mail', async (req, res) => {
+  const b = req.body as Record<string, unknown>;
+  const str = (v: unknown): string | undefined => (v === undefined ? undefined : String(v ?? ''));
+
+  const port = b.port === undefined ? undefined : Number(b.port);
+  if (port !== undefined && (!Number.isInteger(port) || port < 1 || port > 65535)) {
+    res.status(400).json({ error: 'BAD_PORT', message: 'Port must be a number between 1 and 65535.' });
+    return;
+  }
+
+  const fromEmail = str(b.fromEmail);
+  if (fromEmail && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(fromEmail.trim())) {
+    res.status(400).json({ error: 'BAD_FROM', message: 'The from address is not a valid email address.' });
+    return;
+  }
+
+  try {
+    await mailConfig.save(
+      {
+        enabled: b.enabled === undefined ? undefined : b.enabled === true,
+        host: str(b.host),
+        port,
+        secure: b.secure === undefined ? undefined : b.secure === true,
+        username: str(b.username),
+        // Absent means "keep what is stored"; empty string means "clear it".
+        // Treating them alike would wipe a working mailbox whenever someone
+        // changed the port.
+        password: b.password === undefined ? undefined : String(b.password ?? ''),
+        fromName: str(b.fromName),
+        fromEmail,
+        replyTo: str(b.replyTo),
+      },
+      req.user!.id
+    );
+  } catch (err) {
+    const message = err instanceof Error ? err.message : 'Could not save the mail settings.';
+    res.status(500).json({ error: 'SAVE_FAILED', message });
+    return;
+  }
+
+  res.json({ mail: mailConfig.publicView(), missing: mailConfig.missing() });
+});
+
+/** Proves the mailbox works without involving a trader. */
+adminRouter.post('/mail/test', async (req, res) => {
+  const to = String((req.body as { to?: unknown }).to ?? '').trim();
+  if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(to)) {
+    res.status(400).json({ error: 'BAD_ADDRESS', message: 'Enter an address to send the test to.' });
+    return;
+  }
+  if (!mailConfig.isLoaded()) await mailConfig.load();
+  const result = await sendTest(to);
+  if (!result.sent) {
+    res.status(502).json({ error: 'SEND_FAILED', message: result.reason ?? 'The test could not be sent.' });
+    return;
+  }
+  res.json({ sent: true, to });
+});
+
+
+const TEMPLATE_KEYS: TemplateKey[] = ['welcome', 'withdrawal_paid'];
+
+/** What each message says, and what it may refer to. */
+adminRouter.get('/mail/templates', async (_req, res) => {
+  if (!mailTemplates.isLoaded()) await mailTemplates.load();
+  res.json({
+    templates: mailTemplates.all().map((t) => ({
+      ...t,
+      placeholders: PLACEHOLDERS[t.key],
+      isDefault:
+        t.subject === DEFAULTS[t.key].subject &&
+        t.heading === DEFAULTS[t.key].heading &&
+        t.body === DEFAULTS[t.key].body,
+    })),
+  });
+});
+
+adminRouter.post('/mail/templates/:key', async (req, res) => {
+  const key = req.params.key as TemplateKey;
+  if (!TEMPLATE_KEYS.includes(key)) {
+    res.status(404).json({ error: 'NO_TEMPLATE', message: 'There is no such message.' });
+    return;
+  }
+
+  const b = req.body as Record<string, unknown>;
+
+  // Putting it back the way it shipped is its own action, so a cleared field
+  // cannot be mistaken for one.
+  if (b.reset === true) {
+    await mailTemplates.reset(key, req.user!.id);
+    res.json({ template: mailTemplates.get(key) });
+    return;
+  }
+
+  const subject = String(b.subject ?? '').trim();
+  const heading = String(b.heading ?? '').trim();
+  const body = String(b.body ?? '').trim();
+
+  // A message with no subject or no words is not a message. Saving one would
+  // mean a trader receiving a blank email at the moment they are told their
+  // money has moved.
+  if (!subject || !heading || !body) {
+    res.status(400).json({
+      error: 'EMPTY',
+      message: 'Subject, heading and body all need words. Use Reset to restore the original.',
+    });
+    return;
+  }
+  if (subject.length > 200 || heading.length > 200 || body.length > 8000) {
+    res.status(400).json({ error: 'TOO_LONG', message: 'That is longer than a message can be.' });
+    return;
+  }
+
+  // An unknown placeholder is rejected rather than left to reach a trader: it
+  // would arrive as literal braces in the middle of a receipt.
+  const known = new Set(PLACEHOLDERS[key].map((p) => p.token.slice(2, -2)));
+  const used = [...(subject + ' ' + heading + ' ' + body).matchAll(/\{\{(\w+)\}\}/g)].map((m) => m[1]!);
+  const unknown = [...new Set(used.filter((u) => !known.has(u)))];
+  if (unknown.length) {
+    res.status(400).json({
+      error: 'UNKNOWN_PLACEHOLDER',
+      message:
+        'This message has nothing to put in ' +
+        unknown.map((u) => '{{' + u + '}}').join(', ') +
+        '. Allowed here: ' +
+        (PLACEHOLDERS[key].map((p) => p.token).join(', ') || 'none'),
+    });
+    return;
+  }
+
+  try {
+    await mailTemplates.save(key, { subject, heading, body }, req.user!.id);
+  } catch (err) {
+    const message = err instanceof Error ? err.message : 'Could not save the message.';
+    res.status(500).json({ error: 'SAVE_FAILED', message });
+    return;
+  }
+
+  res.json({ template: mailTemplates.get(key) });
+});

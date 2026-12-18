@@ -17,6 +17,7 @@ import {
 } from './payments.js';
 import { paymentConfig } from './payment-config.js';
 import { solvency } from './solvency.js';
+import { sendWithdrawalPaid } from './mailer.js';
 
 export type TxRow = {
   id: string;
@@ -547,8 +548,13 @@ export async function finaliseTransaction(
   hub.toUser(tx.user_id, { type: 'balance', realBalance: balance });
 
   if (status === 'SUCCESS') {
-    const { data: u } = await db.from('users').select('username').eq('id', tx.user_id).maybeSingle();
-    const username = (u as { username?: string } | null)?.username;
+    const { data: u } = await db
+      .from('users')
+      .select('username, email, phone')
+      .eq('id', tx.user_id)
+      .maybeSingle();
+    const who = u as { username?: string; email?: string | null; phone?: string } | null;
+    const username = who?.username;
     if (username) {
       hub.broadcast({
         type: 'feed',
@@ -557,6 +563,29 @@ export async function finaliseTransaction(
         amount: Number(tx.amount),
         createdAt: new Date().toISOString(),
       });
+    }
+
+    // A receipt only for money that has actually left, and only once the
+    // provider has confirmed it. Sending on the request instead would hand
+    // the trader a document for a payout that can still fail — and a receipt
+    // is the thing people keep and quote back.
+    //
+    // It cannot affect the payout: the money is gone either way, and a
+    // mailbox that is down must not turn a settled withdrawal into an error
+    // the caller retries.
+    if (tx.kind === 'WITHDRAWAL' && who?.email) {
+      const receiptResult = await sendWithdrawalPaid(who.email, {
+        amount: 'KSh ' + Number(tx.amount).toLocaleString('en-KE', {
+          minimumFractionDigits: 2,
+          maximumFractionDigits: 2,
+        }),
+        phone: who.phone ?? '',
+        receipt,
+        reference: ref,
+      });
+      if (!receiptResult.sent) {
+        console.error('[wallet] withdrawal receipt not sent for ' + ref + ':', receiptResult.reason);
+      }
     }
   }
 }

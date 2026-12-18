@@ -468,3 +468,75 @@ h2 .close {
   letter-spacing: 0.01em;
   color: var(--ink-2, #555);
 }
+
+/* The messages the platform sends, and their editor. */
+.tpl-list { margin-top: 18px; }
+.tpl {
+  border: 1px solid var(--line, rgba(10, 13, 20, 0.12));
+  border-radius: 12px;
+  padding: 12px 14px;
+  margin-bottom: 10px;
+}
+.tpl-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+.tpl-head .muted { font-size: 12.5px; margin-top: 2px; }
+.tpl-tag {
+  margin-left: 8px;
+  font-size: 10.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(11, 79, 216, 0.1);
+  color: #0b4fd8;
+}
+
+/* Shown as the trader will read it, not as a row of fields. */
+.tpl-preview {
+  margin-top: 10px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: rgba(10, 13, 20, 0.03);
+}
+.tpl-subject {
+  font-size: 12px;
+  color: #5a6478;
+  padding-bottom: 8px;
+  margin-bottom: 8px;
+  border-bottom: 1px solid rgba(10, 13, 20, 0.08);
+}
+.tpl-heading { font-weight: 700; font-size: 15px; margin-bottom: 6px; }
+.tpl-body { font-size: 13.5px; line-height: 1.6; white-space: pre-wrap; color: #263043; }
+.tpl-fixed {
+  margin-top: 10px;
+  font-size: 12px;
+  font-style: italic;
+  color: #5a6478;
+}
+
+.tpl-tokens { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 4px 0 10px; }
+.tpl-tokens .tok {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11.5px;
+  padding: 3px 8px;
+  border-radius: 6px;
+  border: 1px solid rgba(10, 13, 20, 0.14);
+  background: #fff;
+  cursor: pointer;
+}
+.tpl-tokens .tok:hover { background: rgba(11, 79, 216, 0.06); }
+
+.tpl-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+
+.adjust label.check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+}
+.adjust label.check input { width: auto; height: auto; }

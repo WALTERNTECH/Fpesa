@@ -2,6 +2,7 @@ import { settings } from './settings.js';
 import { usdKes } from './fx.js';
 import { exposureGuard } from './exposure.js';
 import { paymentConfig } from './payment-config.js';
+import { mailConfig } from './mail-config.js';
 
 /**
  * Brings the cached-but-not-derivable values up to date for this instance.
@@ -14,6 +15,7 @@ import { paymentConfig } from './payment-config.js';
  *   - the USD/KES rate
  *   - the desk's daily payout ratio
  *   - the M-Pesa credentials, saved in the console
+ *   - the outgoing mailbox, saved in the console
  *
  * The payment credentials are the one where the default is actively harmful:
  * an unloaded config looks exactly like an unconfigured one, so a live
@@ -70,6 +72,10 @@ export async function warmCaches(): Promise<void> {
       usdKes(),
       exposureGuard.read(TTL_MS),
       paymentConfig.refresh(),
+      // Same reason as the payment credentials: a config that only loads in a
+      // background task never loads at all on a serverless deploy, and an
+      // unloaded mailbox is indistinguishable from an unconfigured one.
+      mailConfig.load(),
     ]);
     // Only a completed pass counts as warm, so a timed-out one is retried by
     // the next request rather than being treated as done for thirty seconds.

@@ -402,7 +402,12 @@ function Dashboard({ onOut }: { onOut: () => void }): JSX.Element {
 
         {tab === 'accounts' && <Accounts />}
         {tab === 'conditions' && <ConditionsBoard />}
-        {tab === 'payments' && <PaymentsPanel />}
+        {tab === 'payments' && (
+          <>
+            <PaymentsPanel />
+            <MailPanel />
+          </>
+        )}
         {tab === 'account' && <CredentialsPanel />}
 
         {tab === 'book' && error && <div className="err">{error}</div>}
@@ -2574,5 +2579,430 @@ function PendingPayout({ p, onDone }: {
         </tr>
       )}
     </>
+  );
+}
+
+
+type MailView = {
+  enabled: boolean;
+  host: string | null;
+  port: number;
+  secure: boolean;
+  username: string | null;
+  fromName: string;
+  fromEmail: string | null;
+  replyTo: string | null;
+  hasPassword: boolean;
+  ready: boolean;
+};
+
+/**
+ * The mailbox the platform sends from.
+ *
+ * Mail is the only channel that reaches a trader after they close the app, and
+ * until this existed the platform had none: a withdrawal could be paid and the
+ * person would learn about it only by opening the app and looking. The details
+ * live here rather than in environment variables so changing mailbox does not
+ * need a redeploy.
+ *
+ * The password is write-only. It is never sent back — the panel is told only
+ * whether one is stored — so leaving the field blank keeps what is saved.
+ */
+function MailPanel(): JSX.Element {
+  const [d, setD] = useState<MailView | null>(null);
+  const [missing, setMissing] = useState<string[]>([]);
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [open, setOpen] = useState(false);
+
+  const [host, setHost] = useState('');
+  const [port, setPort] = useState('587');
+  const [secure, setSecure] = useState(false);
+  const [username, setUsername] = useState('');
+  const [password, setPassword] = useState('');
+  const [fromName, setFromName] = useState('Fpesa');
+  const [fromEmail, setFromEmail] = useState('');
+  const [replyTo, setReplyTo] = useState('');
+  const [testTo, setTestTo] = useState('');
+
+  const load = useCallback(async () => {
+    try {
+      const next = await call<{ mail: MailView; missing: string[] }>('/admin/mail');
+      setD(next.mail);
+      setMissing(next.missing);
+      setHost(next.mail.host ?? '');
+      setPort(String(next.mail.port));
+      setSecure(next.mail.secure);
+      setUsername(next.mail.username ?? '');
+      setFromName(next.mail.fromName);
+      setFromEmail(next.mail.fromEmail ?? '');
+      setReplyTo(next.mail.replyTo ?? '');
+      if (!next.mail.ready) setOpen(true);
+      setError(null);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not load the mail settings.');
+    }
+  }, []);
+
+  useEffect(() => { void load(); }, [load]);
+
+  const save = async (patch: Record<string, unknown>, what: string): Promise<void> => {
+    setBusy(what);
+    setNotice(null);
+    setError(null);
+    try {
+      const next = await call<{ mail: MailView; missing: string[] }>('/admin/mail', patch);
+      setD(next.mail);
+      setMissing(next.missing);
+      setPassword('');
+      setNotice('Saved.');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not save.');
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const sendTestMail = async (): Promise<void> => {
+    setBusy('test');
+    setNotice(null);
+    setError(null);
+    try {
+      await call<{ sent: boolean }>('/admin/mail/test', { to: testTo.trim() });
+      setNotice('Test sent to ' + testTo.trim() + '. Check that mailbox.');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'The test could not be sent.');
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  if (!d) return <section className="card"><h2>Email</h2><div className="muted">Loading…</div></section>;
+
+  return (
+    <section className="card">
+      <h2>Email</h2>
+      <p className="muted">
+        Sent when someone opens an account and when a withdrawal has actually been paid.
+      </p>
+
+      <div className="rows">
+        <div className="row">
+          <span>Status</span>
+          <strong className={d.enabled && d.ready ? 'ok' : 'warn'}>
+            {!d.enabled ? 'Switched off' : d.ready ? 'Live' : 'Incomplete'}
+          </strong>
+        </div>
+        <div className="row">
+          <span>From</span>
+          <strong>{d.fromEmail ? d.fromName + ' <' + d.fromEmail + '>' : '—'}</strong>
+        </div>
+        <div className="row">
+          <span>Server</span>
+          <strong>{d.host ? d.host + ':' + d.port : '—'}</strong>
+        </div>
+        <div className="row">
+          <span>Password</span>
+          <strong>{d.hasPassword ? 'Stored' : 'Not set'}</strong>
+        </div>
+      </div>
+
+      {!d.ready && missing.length > 0 && (
+        <p className="warn">Still missing: {missing.join(', ')}.</p>
+      )}
+
+      {error && <p className="err">{error}</p>}
+      {notice && <p className="ok">{notice}</p>}
+
+      <button className="btn ghost" onClick={() => setOpen((v) => !v)}>
+        {open ? 'Hide mailbox settings' : 'Mailbox settings'}
+      </button>
+
+      {open && (
+        <div className="adjust">
+          <h3 className="sub">Mailbox</h3>
+          <label>
+            Server address
+            <input value={host} onChange={(e) => setHost(e.target.value)} placeholder="smtp.yourhost.com" />
+          </label>
+          <label>
+            Port
+            <input value={port} onChange={(e) => setPort(e.target.value)} inputMode="numeric" />
+          </label>
+          <label className="check">
+            <input type="checkbox" checked={secure} onChange={(e) => setSecure(e.target.checked)} />
+            {/* 465 is implicit TLS; 587 starts plain and upgrades. Ticking this
+                on 587 is the usual cause of a mailbox that will not connect. */}
+            Connect over TLS directly (tick this only for port 465)
+          </label>
+          <label>
+            Mailbox username
+            <input value={username} onChange={(e) => setUsername(e.target.value)} placeholder="info@yourdomain.com" autoComplete="off" />
+          </label>
+          <label>
+            Mailbox password
+            <input
+              type="password"
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              placeholder={d.hasPassword ? 'Stored — leave blank to keep it' : 'Password for that mailbox'}
+              autoComplete="new-password"
+            />
+          </label>
+
+          <h3 className="sub">What traders see</h3>
+          <label>
+            Sender name
+            <input value={fromName} onChange={(e) => setFromName(e.target.value)} placeholder="Fpesa" />
+          </label>
+          <label>
+            From address
+            <input value={fromEmail} onChange={(e) => setFromEmail(e.target.value)} placeholder="info@yourdomain.com" />
+          </label>
+          <label>
+            Reply-to address (optional)
+            <input value={replyTo} onChange={(e) => setReplyTo(e.target.value)} placeholder="support@yourdomain.com" />
+          </label>
+
+          <button
+            className="btn"
+            disabled={busy !== null}
+            onClick={() =>
+              void save(
+                {
+                  host,
+                  port: Number(port),
+                  secure,
+                  username,
+                  // Only sent when something was typed, so saving a port
+                  // change does not clear a working password.
+                  ...(password ? { password } : {}),
+                  fromName,
+                  fromEmail,
+                  replyTo,
+                },
+                'save'
+              )
+            }
+          >
+            {busy === 'save' ? 'Saving…' : 'Save mailbox'}
+          </button>
+
+          <h3 className="sub">Test</h3>
+          <p className="muted">
+            Proves the mailbox works without involving a trader.
+          </p>
+          <label>
+            Send a test to
+            <input value={testTo} onChange={(e) => setTestTo(e.target.value)} placeholder="you@example.com" />
+          </label>
+          <button className="btn ghost" disabled={busy !== null || !testTo.trim()} onClick={() => void sendTestMail()}>
+            {busy === 'test' ? 'Sending…' : 'Send test'}
+          </button>
+
+          <h3 className="sub">Switch</h3>
+          <p className="muted">
+            {d.enabled
+              ? 'Mail is on. Switching it off stops sign-up and withdrawal mail; nothing else changes.'
+              : 'Mail is off. Nothing is sent until this is on and the mailbox is complete.'}
+          </p>
+          <button
+            className={'btn' + (d.enabled ? ' ghost' : '')}
+            disabled={busy !== null}
+            onClick={() => void save({ enabled: !d.enabled }, 'toggle')}
+          >
+            {busy === 'toggle' ? 'Working…' : d.enabled ? 'Switch email off' : 'Switch email on'}
+          </button>
+        </div>
+      )}
+
+      <MailTemplates />
+    </section>
+  );
+}
+
+type TemplateView = {
+  key: 'welcome' | 'withdrawal_paid';
+  subject: string;
+  heading: string;
+  body: string;
+  updatedAt: string | null;
+  placeholders: { token: string; means: string }[];
+  isDefault: boolean;
+};
+
+const TEMPLATE_TITLE: Record<TemplateView['key'], { name: string; when: string }> = {
+  welcome: { name: 'Account opened', when: 'Sent once, right after someone registers with an email address.' },
+  withdrawal_paid: {
+    name: 'Withdrawal paid',
+    when: 'Sent when M-Pesa confirms the money has left — never on the request itself.',
+  },
+};
+
+/**
+ * What each message says, and the editor for it.
+ *
+ * The amount, destination and receipt number on a payout are not editable and
+ * are not shown here as text: they are rendered from the transaction when the
+ * message is sent. That is deliberate — the wording belongs to the operator,
+ * but a receipt has to agree with the ledger, and wording that could
+ * contradict it would be a receipt for money that moved differently.
+ */
+function MailTemplates(): JSX.Element {
+  const [list, setList] = useState<TemplateView[] | null>(null);
+  const [openKey, setOpenKey] = useState<TemplateView['key'] | null>(null);
+  const [draft, setDraft] = useState<{ subject: string; heading: string; body: string }>({
+    subject: '', heading: '', body: '',
+  });
+  const [busy, setBusy] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+
+  const load = useCallback(async () => {
+    try {
+      const next = await call<{ templates: TemplateView[] }>('/admin/mail/templates');
+      setList(next.templates);
+      setError(null);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not load the messages.');
+    }
+  }, []);
+
+  useEffect(() => { void load(); }, [load]);
+
+  const edit = (t: TemplateView): void => {
+    setOpenKey(t.key === openKey ? null : t.key);
+    setDraft({ subject: t.subject, heading: t.heading, body: t.body });
+    setNotice(null);
+    setError(null);
+  };
+
+  const put = async (key: TemplateView['key'], payload: Record<string, unknown>, what: string): Promise<void> => {
+    setBusy(what);
+    setError(null);
+    setNotice(null);
+    try {
+      await call<{ template: TemplateView }>('/admin/mail/templates/' + key, payload);
+      await load();
+      setNotice(what === 'reset' ? 'Put back the way it shipped.' : 'Saved.');
+      if (what === 'reset') setOpenKey(null);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not save the message.');
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  if (!list) return <></>;
+
+  return (
+    <div className="tpl-list">
+      <h3 className="sub">The messages it sends</h3>
+
+      {error && <p className="err">{error}</p>}
+      {notice && <p className="ok">{notice}</p>}
+
+      {list.map((t) => {
+        const meta = TEMPLATE_TITLE[t.key];
+        const isOpen = openKey === t.key;
+        return (
+          <article className="tpl" key={t.key}>
+            <header className="tpl-head">
+              <div>
+                <strong>{meta.name}</strong>
+                {!t.isDefault && <span className="tpl-tag">edited</span>}
+                <div className="muted">{meta.when}</div>
+              </div>
+              <button className="btn ghost" onClick={() => edit(t)}>
+                {isOpen ? 'Close' : 'Edit'}
+              </button>
+            </header>
+
+            {!isOpen && (
+              <div className="tpl-preview">
+                <div className="tpl-subject">{t.subject}</div>
+                <div className="tpl-heading">{t.heading}</div>
+                <div className="tpl-body">{t.body}</div>
+                {t.key === 'withdrawal_paid' && (
+                  <div className="tpl-fixed">
+                    Plus a table of the amount, the number it went to and the M-Pesa receipt,
+                    taken from the transaction.
+                  </div>
+                )}
+              </div>
+            )}
+
+            {isOpen && (
+              <div className="adjust">
+                <label>
+                  Subject line
+                  <input
+                    value={draft.subject}
+                    onChange={(e) => setDraft({ ...draft, subject: e.target.value })}
+                  />
+                </label>
+                <label>
+                  Heading
+                  <input
+                    value={draft.heading}
+                    onChange={(e) => setDraft({ ...draft, heading: e.target.value })}
+                  />
+                </label>
+                <label>
+                  Message
+                  <textarea
+                    rows={9}
+                    value={draft.body}
+                    onChange={(e) => setDraft({ ...draft, body: e.target.value })}
+                  />
+                </label>
+
+                {t.placeholders.length > 0 && (
+                  <div className="tpl-tokens">
+                    <span className="muted">You can use:</span>
+                    {t.placeholders.map((ph) => (
+                      <button
+                        type="button"
+                        key={ph.token}
+                        className="tok"
+                        title={ph.means}
+                        onClick={() => setDraft({ ...draft, body: draft.body + ph.token })}
+                      >
+                        {ph.token}
+                      </button>
+                    ))}
+                  </div>
+                )}
+
+                <p className="muted">
+                  Every message keeps the Fpesa header and the line about losing your stake —
+                  those are added when it is sent, so an edit here cannot drop them.
+                </p>
+
+                <div className="tpl-actions">
+                  <button
+                    className="btn"
+                    disabled={busy !== null}
+                    onClick={() => void put(t.key, draft, 'save-' + t.key)}
+                  >
+                    {busy === 'save-' + t.key ? 'Saving…' : 'Save message'}
+                  </button>
+                  {!t.isDefault && (
+                    <button
+                      className="btn ghost"
+                      disabled={busy !== null}
+                      onClick={() => void put(t.key, { reset: true }, 'reset')}
+                    >
+                      Reset to original
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+          </article>
+        );
+      })}
+    </div>
   );
 }

@@ -11,6 +11,7 @@ export function AuthModal({ mode }: { mode: Mode }): JSX.Element {
 
   const [username, setUsername] = useState('');
   const [phone, setPhone] = useState('');
+  const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [busy, setBusy] = useState(false);
@@ -51,7 +52,7 @@ export function AuthModal({ mode }: { mode: Mode }): JSX.Element {
     setBusy(true);
     try {
       if (isRegister) {
-        await register({ username, phone, password, confirmPassword });
+        await register({ username, phone, email: email.trim(), password, confirmPassword });
       } else {
         await login(username, password);
       }
@@ -111,6 +112,29 @@ export function AuthModal({ mode }: { mode: Mode }): JSX.Element {
             </div>
             <div className="field-error" style={{ color: 'var(--subtle)' }}>
               Deposits and withdrawals both use this number.
+            </div>
+          </div>
+        )}
+
+        {/* Optional, and labelled as such rather than quietly required. It is
+            where the withdrawal receipt goes, which is the reason to give it —
+            so that is what the hint says, instead of asking for an address and
+            not saying why. */}
+        {isRegister && (
+          <div className="form-field">
+            <label htmlFor="auth-email">Email address <span className="opt">optional</span></label>
+            <input
+              id="auth-email"
+              className="input"
+              type="email"
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              inputMode="email"
+              autoComplete="email"
+              placeholder="you@example.com"
+            />
+            <div className="field-error" style={{ color: 'var(--subtle)' }}>
+              Where your withdrawal receipts are sent.
             </div>
           </div>
         )}

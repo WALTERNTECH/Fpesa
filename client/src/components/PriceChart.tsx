@@ -153,7 +153,13 @@ export function PriceChart(): JSX.Element {
 
     seriesRef.current = series;
     return () => {
-      chart.removeSeries(series);
+      // On unmount React runs this component's cleanups in the order the
+      // effects were declared, so the chart is destroyed before this runs —
+      // and removeSeries on a destroyed chart throws, which took the whole
+      // app down the moment anyone left the chart screen. The chart effect
+      // nulls the ref as it goes, so this is how we tell the two cases apart:
+      // still the live chart means a series swap, null means teardown.
+      if (chartRef.current === chart) chart.removeSeries(series);
       seriesRef.current = null;
     };
   }, [kind, precision]);

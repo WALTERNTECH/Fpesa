@@ -245,8 +245,12 @@ class DerivedFeed {
   async pathBetween(symbol: string, from: number, to: number): Promise<Tick[]> {
     const out: Tick[] = [];
     let cursor = from;
-    // A position is at most 60 seconds, so this spans one epoch or two.
-    for (let guard = 0; guard < 4 && cursor < to; guard++) {
+    // A position used to be at most 60 seconds, which spanned one epoch or
+    // two. It can now run five minutes, which is a whole epoch, so the walk
+    // has to cross more of them — and the guard must not be a number that
+    // quietly truncates the path if an epoch is ever shortened. Truncating it
+    // would drop ticks, and a dropped tick is a stop-out that never happened.
+    for (let guard = 0; guard < 16 && cursor < to; guard++) {
       const e = await epochCovering(symbol, cursor);
       if (!e) {
         // A gap. Jump to whatever epoch comes next rather than fabricating.

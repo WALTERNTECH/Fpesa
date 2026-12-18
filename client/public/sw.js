@@ -6,7 +6,7 @@
  * served from cache.
  */
 
-const VERSION = 'fpesa-v3';
+const VERSION = 'fpesa-v4';
 const SHELL = VERSION + '-shell';
 const ASSETS = VERSION + '-assets';
 

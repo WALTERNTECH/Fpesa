@@ -4114,3 +4114,7 @@ body { background: var(--white); }
   white-space: nowrap;
   min-width: 0;
 }
+
+/* Which build is actually running, so a stale page is visible rather than
+   something to be deduced from a missing feature. */
+.dw-build { font-size: 11px; color: var(--subtle); }

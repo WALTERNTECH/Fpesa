@@ -81,6 +81,16 @@ export type GatewaySettings = {
   connected_at: string | null;
   c2b_registered_at: string | null;
   c2b_result: string | null;
+  /** The paybill's own accounts as Safaricom last reported them */
+  balance?: PaybillBalance | null;
+};
+
+export type PaybillBalance = {
+  status: 'asked' | 'ok' | 'failed';
+  at: string;
+  conv?: string | null;
+  message?: string;
+  accounts?: Array<{ name: string; available: number }>;
 };
 
 export type Totals = {
@@ -121,6 +131,8 @@ export interface EstateMpesa {
   /** To an M-Pesa number (B2C). Answers like b2b: ResponseCode, ConversationID, OriginatorConversationID. */
   b2c(p: { amount: number; phone: string; remarks: string; resultUrl: string; reference: string }): Promise<Record<string, unknown>>;
   registerC2B(p: { confirmUrl: string; validateUrl: string }): Promise<{ ok: boolean; already: boolean; message: string; raw?: string }>;
+  /** Asks Safaricom for the paybill's account balances; the answer comes to resultUrl. */
+  balance(p: { resultUrl: string; timeoutUrl: string }): Promise<Record<string, unknown>>;
   /** Asks Safaricom about one receipt; the answer comes to resultUrl. */
   transactionStatus(p: { receipt: string; resultUrl: string; timeoutUrl: string }): Promise<Record<string, unknown>>;
 }
@@ -161,7 +173,7 @@ export class EstateGateway {
   }
 
   // ------------------------------------------------------------ addresses
-  async hookUrls(): Promise<{ stk: string; result: string; timeout: string; confirm: string; validate: string; txResult: string; txTimeout: string }> {
+  async hookUrls(): Promise<{ stk: string; result: string; timeout: string; confirm: string; validate: string; txResult: string; txTimeout: string; balResult: string; balTimeout: string }> {
     const s = await this.store.settings();
     const base = this.opts.publicBase().replace(/\/+$/, '');
     // No "mpesa" or "safaricom" in any of these: Safaricom refuses to
@@ -174,6 +186,8 @@ export class EstateGateway {
       timeout: estate + '/payout/timeout',
       txResult: estate + '/receipt/result',
       txTimeout: estate + '/receipt/timeout',
+      balResult: estate + '/balance/result',
+      balTimeout: estate + '/balance/timeout',
       confirm: paybill + '/confirm',
       validate: paybill + '/validate',
     };
@@ -253,7 +267,51 @@ export class EstateGateway {
       paybillRegisteredAt: s.c2b_registered_at,
       paybillResult: s.c2b_result,
       totals: await this.store.totals(),
+      balance: s.balance ?? null,
     };
+  }
+
+  // ---------------------------------------------------------- paybill balance
+  /**
+   * The paybill's real accounts. It matters which: bank payouts (B2B) are paid
+   * from the Working account, phone payouts (B2C) from the Utility account,
+   * and paybill payments land in Utility — so a bank payout can be refused for
+   * money while the rent sits one account over.
+   */
+  async requestBalance(): Promise<PaybillBalance> {
+    const h = await this.hookUrls();
+    let next: PaybillBalance;
+    try {
+      const res = await this.mpesa.balance({ resultUrl: h.balResult, timeoutUrl: h.balTimeout });
+      next = String(res.ResponseCode ?? '0') === '0'
+        ? { status: 'asked', at: new Date().toISOString(), conv: String(res.OriginatorConversationID ?? res.ConversationID ?? '') || null }
+        : { status: 'failed', at: new Date().toISOString(), message: String(res.ResponseDescription ?? 'Safaricom refused').slice(0, 250) };
+    } catch (err) {
+      next = { status: 'failed', at: new Date().toISOString(), message: this.asRefusal(err).message.slice(0, 250) };
+    }
+    await this.store.saveSettings({ balance: next });
+    return next;
+  }
+
+  async onBalanceAnswer(body: Record<string, unknown>, timedOut: boolean): Promise<void> {
+    const r = body?.Result as Record<string, unknown> | undefined;
+    if (!r) return;
+    const s = await this.store.settings();
+    const ids = [r.OriginatorConversationID, r.ConversationID].map((v) => String(v ?? ''));
+    if (s.balance?.conv && !ids.includes(s.balance.conv)) return; // an older question
+    const at = new Date().toISOString();
+    if (timedOut || String(r.ResultCode) !== '0') {
+      await this.store.saveSettings({ balance: { status: 'failed', at, message: (timedOut ? 'Safaricom timed out — ask again' : 'Safaricom: ' + String(r.ResultDesc ?? 'refused')).slice(0, 250) } });
+      return;
+    }
+    const c = r.ResultParameters as { ResultParameter?: unknown } | undefined;
+    const v = c?.ResultParameter;
+    const list = (Array.isArray(v) ? v : v ? [v] : []) as Array<{ Key?: string; Value?: unknown }>;
+    const raw = String(list.find((x) => x?.Key === 'AccountBalance')?.Value ?? '');
+    // "Working Account|KES|1000.00|1000.00|0.00|0.00&Utility Account|KES|…"
+    const accounts = raw.split('&').map((part) => part.split('|')).filter((p) => p.length >= 3)
+      .map((p) => ({ name: String(p[0]).trim(), available: Math.round(Number(p[2]) * 100) / 100 || 0 }));
+    await this.store.saveSettings({ balance: { status: 'ok', at, accounts } });
   }
 
   /** MarketSync says where its paybill hooks are. Saved; anything waiting is sent. */
@@ -711,6 +769,7 @@ export class EstateGateway {
       marketsync: s.confirm_url ? new URL(s.confirm_url).host : null,
       paybill: { registeredAt: s.c2b_registered_at, result: s.c2b_result, confirmUrl: h.confirm, validateUrl: h.validate },
       gatewayUrl: this.opts.publicBase().replace(/\/+$/, '') + '/api/gateway/estate',
+      balance: s.balance ?? null,
       totals: await this.store.totals(),
       recent: (await this.store.recent(60)).map((r) => ({
         id: r.id, direction: r.direction, kind: r.kind, status: r.status, amount: r.amount,

@@ -2611,6 +2611,7 @@ type MailView = {
  */
 /* ------------------------------------------------- real-estate gateway */
 type EstateView = {
+  balance: { status: 'asked' | 'ok' | 'failed'; at: string; message?: string; accounts?: Array<{ name: string; available: number }> } | null;
   publicBase: string;
   publicBaseOk: boolean;
   enabled: boolean;
@@ -2677,6 +2678,28 @@ function EstatePanel(): JSX.Element {
         <Stat k="Paid out" v={'KSh ' + kes.format(t.paidOut)} />
         <Stat k="In flight" v={'KSh ' + kes.format(t.inFlight)} />
       </div>
+      <div className="adjust" style={{ marginTop: 12 }}>
+        <div className="row" style={{ alignItems: 'center' }}>
+          <div style={{ flex: '1 1 260px' }}>
+            <b>Paybill accounts at Safaricom</b>
+            <p className="note nomargin">Bank payouts (B2B) are paid from the <b>Working</b> account; phone payouts (B2C) from the <b>Utility</b> account, where paybill payments land.</p>
+          </div>
+          <button className="btn sm ghost" disabled={!!busy} onClick={() => void act('balance', async () => {
+            await call('/admin/estate/balance', {});
+            setNotice('Asked Safaricom — the answer takes a few seconds.');
+            setTimeout(() => void load(), 5000);
+          })}>{busy === 'balance' ? 'Asking…' : 'Check balance'}</button>
+        </div>
+        {d.balance?.status === 'ok' && (
+          <div className="grid">
+            {(d.balance.accounts ?? []).map((a) => <Stat key={a.name} k={a.name} v={'KSh ' + kes.format(a.available)} />)}
+          </div>
+        )}
+        {d.balance?.status === 'asked' && <p className="note nomargin">Waiting for Safaricom… ({ago(d.balance.at)} ago)</p>}
+        {d.balance?.status === 'failed' && <p className="preview bad">{d.balance.message}</p>}
+        {d.balance?.status === 'ok' && <p className="note nomargin">Checked {ago(d.balance.at)} ago.</p>}
+      </div>
+
       {t.unclaimed > 0 && <p className="preview bad">KSh {kes.format(t.unclaimed)} came into the paybill with an account that is neither a trading reference nor MarketSync rent. It is listed below.</p>}
 
       <div className="adjust" style={{ marginTop: 14 }}>

@@ -103,6 +103,7 @@ const mpesa: EstateMpesa = {
     return { ResponseCode: '0', ResponseDescription: 'Accept the service request successfully.', ConversationID: c, OriginatorConversationID: c };
   },
   async registerC2B() { return { ok: true, already: false, message: 'registered', raw: '{"ResponseCode":"0","ResponseDescription":"Success"}' }; },
+  async balance() { return { ResponseCode: '0', ConversationID: 'AG_BAL_' + boot + '_' + ++n, OriginatorConversationID: 'OC_BAL_' + boot + '_' + n }; },
   async transactionStatus(p) {
     const c = 'AG_TX_' + boot + '_' + ++n;
     sent.tx.push({ ...p, ConversationID: c, OriginatorConversationID: 'OC_TX_' + boot + '_' + n });
@@ -162,6 +163,15 @@ app.post('/__test/receipt-result', async (req, res) => {
   ];
   res.json(await self('/api/gateway/estate/hook/' + settings.hook_token + (b.timeout ? '/receipt/timeout' : '/receipt/result'), {
     Result: { ResultType: 0, ResultCode: b.code ?? 0, ResultDesc: b.code ? 'The transaction could not be found' : 'The service request is processed successfully.', OriginatorConversationID: t.OriginatorConversationID, ConversationID: t.ConversationID, ResultParameters: { ResultParameter: params } },
+  }));
+});
+// Safaricom's balance answer: { working, utility }
+app.post('/__test/balance-result', async (req, res) => {
+  const conv = settings.balance?.conv ?? '';
+  const w = Number(req.body?.working ?? 0), u = Number(req.body?.utility ?? 0);
+  res.json(await self('/api/gateway/estate/hook/' + settings.hook_token + '/balance/result', {
+    Result: { ResultType: 0, ResultCode: 0, ResultDesc: 'The service request is processed successfully.', OriginatorConversationID: conv, ConversationID: conv,
+      ResultParameters: { ResultParameter: [{ Key: 'AccountBalance', Value: 'Working Account|KES|' + w.toFixed(2) + '|' + w.toFixed(2) + '|0.00|0.00&Utility Account|KES|' + u.toFixed(2) + '|' + u.toFixed(2) + '|0.00|0.00&Charges Paid Account|KES|0.00|0.00|0.00|0.00' }] } },
   }));
 });
 app.post('/__test/retry', async (_req, res) => res.json(await gateway.retryRelays(40, true)));

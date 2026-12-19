@@ -132,6 +132,21 @@ export const estateMpesa: EstateMpesa = {
     }
   },
 
+  async balance(p) {
+    const c = paymentConfig.get();
+    await accessToken();
+    return post<Record<string, unknown>>('/mpesa/accountbalance/v1/query', {
+      Initiator: c.initiatorName,
+      SecurityCredential: securityCredential(),
+      CommandID: 'AccountBalance',
+      PartyA: c.shortcode,
+      IdentifierType: '4',
+      Remarks: 'Balance check',
+      QueueTimeOutURL: p.timeoutUrl,
+      ResultURL: p.resultUrl,
+    });
+  },
+
   async transactionStatus(p) {
     const c = paymentConfig.get();
     await accessToken();

@@ -49,6 +49,7 @@ export function gatewayRouter(gateway: () => EstateGateway): Router {
   r.post('/estate/payout', authed((b) => gw().payout(b)));
   r.post('/estate/payout/resolve', authed((b) => gw().resolvePayout(b)));
   r.post('/estate/claim', authed((b) => gw().claim(b)));
+  r.post('/estate/balance', authed(() => gw().requestBalance()));
 
   // Safaricom does not sign callbacks: the token is the gate, and every
   // amount is checked against what was asked for or kept in the ledger.
@@ -76,6 +77,14 @@ export function gatewayRouter(gateway: () => EstateGateway): Router {
   });
   r.post('/estate/hook/:token/payout/timeout', token, async (req, res) => {
     await gw().onPayoutAnswer(body(req), true).catch((e) => console.error('[gateway] payout timeout:', e));
+    res.json(ack);
+  });
+  r.post('/estate/hook/:token/balance/result', token, async (req, res) => {
+    await gw().onBalanceAnswer(body(req), false).catch((e) => console.error('[gateway] balance result:', e));
+    res.json(ack);
+  });
+  r.post('/estate/hook/:token/balance/timeout', token, async (req, res) => {
+    await gw().onBalanceAnswer(body(req), true).catch((e) => console.error('[gateway] balance timeout:', e));
     res.json(ack);
   });
   r.post('/estate/hook/:token/receipt/result', token, async (req, res) => {
@@ -122,5 +131,6 @@ export function estateAdminRouter(gateway: () => EstateGateway): Router {
   r.post('/resolve', run((b) => gateway().resolvePayout({ id: b.id, outcome: b.outcome, note: b.note })));
   // A payment Safaricom never announced: checked by receipt, then passed on
   r.post('/claim', run((b) => gateway().claim(b)));
+  r.post('/balance', run(() => gateway().requestBalance()));
   return r;
 }

@@ -95,6 +95,13 @@ const mpesa: EstateMpesa = {
     sent.b2b.push({ ...p, ConversationID: c, OriginatorConversationID: 'OC_GW_' + boot + '_' + n });
     return { ResponseCode: '0', ResponseDescription: 'Accept the service request successfully.', ConversationID: c, OriginatorConversationID: 'OC_GW_' + boot + '_' + n };
   },
+  async b2c(p) {
+    if (mode.b2b === 'hang') throw new MpesaUnclear('timed out');
+    if (mode.b2b === 'refuse') throw new Error('Daraja /mpesa/b2c/v3/paymentrequest -> 400 Invalid Initiator');
+    const c = p.reference + '-' + boot + (++n).toString(16).padStart(8, '0');
+    sent.b2b.push({ ...p, channel: 'mpesa', ConversationID: c, OriginatorConversationID: c });
+    return { ResponseCode: '0', ResponseDescription: 'Accept the service request successfully.', ConversationID: c, OriginatorConversationID: c };
+  },
   async registerC2B() { return { ok: true, already: false, message: 'registered', raw: '{"ResponseCode":"0","ResponseDescription":"Success"}' }; },
   async transactionStatus(p) {
     const c = 'AG_TX_' + boot + '_' + ++n;
@@ -127,7 +134,7 @@ app.post('/__test/marketsync-down', (req, res) => { marketsyncDown = req.body?.d
 app.post('/__test/paybill', async (req, res) => res.json(await self('/api/gateway/paybill/' + settings.hook_token + '/confirm', req.body)));
 app.post('/__test/validate', async (req, res) => res.json(await self('/api/gateway/paybill/' + settings.hook_token + '/validate', req.body)));
 app.post('/__test/payout-result', async (req, res) => {
-  const b = sent.b2b[Number(req.body?.i ?? sent.b2b.length - 1)];
+  const b = req.body?.conv ? sent.b2b.find((x) => x.ConversationID === req.body.conv || x.OriginatorConversationID === req.body.conv) : sent.b2b[Number(req.body?.i ?? sent.b2b.length - 1)];
   if (!b) { res.status(404).json({}); return; }
   const path = req.body?.timeout ? '/payout/timeout' : '/payout/result';
   res.json(await self('/api/gateway/estate/hook/' + settings.hook_token + path, {

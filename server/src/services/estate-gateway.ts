@@ -118,6 +118,8 @@ export interface EstateMpesa {
   stkPush(p: { phone: string; amount: number; account: string; description: string; callbackUrl: string }): Promise<Record<string, unknown>>;
   stkQuery(checkoutRequestId: string): Promise<Record<string, unknown>>;
   b2b(p: { amount: number; paybill: string; account: string; remarks: string; resultUrl: string; timeoutUrl: string }): Promise<Record<string, unknown>>;
+  /** To an M-Pesa number (B2C). Answers like b2b: ResponseCode, ConversationID, OriginatorConversationID. */
+  b2c(p: { amount: number; phone: string; remarks: string; resultUrl: string; reference: string }): Promise<Record<string, unknown>>;
   registerC2B(p: { confirmUrl: string; validateUrl: string }): Promise<{ ok: boolean; already: boolean; message: string; raw?: string }>;
   /** Asks Safaricom about one receipt; the answer comes to resultUrl. */
   transactionStatus(p: { receipt: string; resultUrl: string; timeoutUrl: string }): Promise<Record<string, unknown>>;
@@ -319,13 +321,17 @@ export class EstateGateway {
   async payout(body: Record<string, unknown>): Promise<Record<string, unknown>> {
     const key = String(body.key ?? '').trim();
     const amount = Math.round(Number(body.amount));
-    const paybill = String(body.paybill ?? '').trim();
-    const account = String(body.account ?? '').trim().slice(0, 13);
+    // To an M-Pesa number (B2C) instead of a bank paybill (B2B)
+    const toPhone = body.channel === 'mpesa';
+    const phone = String(body.phone ?? '').replace(/\D/g, '').replace(/^0(?=[17]\d{8}$)/, '254');
+    if (toPhone && !/^254[17]\d{8}$/.test(phone)) throw new EstateError('BAD_PHONE', 'The M-Pesa number must look like 2547XXXXXXXX');
+    const paybill = toPhone ? 'MPESA' : String(body.paybill ?? '').trim();
+    const account = toPhone ? phone : String(body.account ?? '').trim().slice(0, 13);
     const remarks = String(body.remarks ?? 'Payout').slice(0, 100);
     const resultUrl = await this.checkReturnUrl(body.resultUrl, 'resultUrl');
     const timeoutUrl = await this.checkReturnUrl(body.timeoutUrl, 'timeoutUrl');
     if (key.length < 8) throw new EstateError('BAD_KEY', 'Every payout needs its own key (8+ characters)');
-    if (!/^\d{5,7}$/.test(paybill)) throw new EstateError('BAD_PAYBILL', 'The bank paybill must be 5 to 7 digits');
+    if (!toPhone && !/^\d{5,7}$/.test(paybill)) throw new EstateError('BAD_PAYBILL', 'The bank paybill must be 5 to 7 digits');
     if (!account) throw new EstateError('BAD_ACCOUNT', 'The bank account number is required');
     if (!this.mpesa.status().payout) {
       throw new EstateError('PAYOUTS_OFF', 'Payouts are not set up on FPESA Markets yet (initiator and security credential)', 409);
@@ -336,7 +342,10 @@ export class EstateGateway {
 
     let res: Record<string, unknown>;
     try {
-      res = await this.mpesa.b2b({ amount, paybill, account, remarks, resultUrl: (await this.hookUrls()).result, timeoutUrl: (await this.hookUrls()).timeout });
+      const h = await this.hookUrls();
+      res = toPhone
+        ? await this.mpesa.b2c({ amount, phone, remarks, resultUrl: h.result, reference: 'E' + createHash('sha256').update(key).digest('hex').slice(0, 10).toUpperCase() })
+        : await this.mpesa.b2b({ amount, paybill, account, remarks, resultUrl: h.result, timeoutUrl: h.timeout });
     } catch (err) {
       if (err instanceof MpesaUnclear) {
         await this.store.update(row.id, { status: 'unknown', note: String(err.message).slice(0, 300) });

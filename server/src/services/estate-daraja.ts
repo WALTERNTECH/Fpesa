@@ -1,4 +1,4 @@
-import { darajaInternals, msisdn } from './daraja.js';
+import { darajaInternals, initiateB2CPayout, msisdn } from './daraja.js';
 import { paymentConfig } from './payment-config.js';
 import { PaymentError } from './payment-types.js';
 import { MpesaUnclear, type EstateMpesa } from './estate-gateway.js';
@@ -86,6 +86,21 @@ export const estateMpesa: EstateMpesa = {
       });
     } catch (err) {
       if (unclear(err)) throw new MpesaUnclear((err as PaymentError).detail ?? (err as Error).message);
+      throw err;
+    }
+  },
+
+  async b2c(p) {
+    // FPESA Markets' own withdrawal path: same initiator, same credential, and
+    // an originator id with a secret half that the result must quote back.
+    try {
+      const t = await initiateB2CPayout({
+        phone: p.phone, amount: p.amount, reference: p.reference, description: p.remarks,
+        callbackUrl: p.resultUrl, name: 'FPESA MarketSync payout',
+      });
+      return { ResponseCode: '0', ResponseDescription: t.resultDesc ?? 'Accepted', ConversationID: t.providerId, OriginatorConversationID: t.providerId };
+    } catch (err) {
+      if (err instanceof PaymentError && err.code === 'PAYOUT_INDETERMINATE') throw new MpesaUnclear(err.detail ?? err.message);
       throw err;
     }
   },

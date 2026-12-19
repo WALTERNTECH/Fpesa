@@ -44,6 +44,7 @@ const store: EstateStore = {
   async settings() { return { ...settings }; },
   async saveSettings(p) { settings = { ...settings, ...p }; },
   async isTradingReference(ref) { return /^[DWF][0-9A-F]{10}$/.test(ref) && trading.has(ref); },
+  async isTradingReceipt(r) { return r === 'TRADERECPT1'; },
   async byReceipt(x) { return rows.find((r) => r.receipt === x) ?? null; },
   async byCheckout(x) { return rows.find((r) => r.checkout_request_id === x) ?? null; },
   async byConversation(ids) { return rows.find((r) => ids.includes(r.originator_id ?? '-') || ids.includes(r.conversation_id ?? '-')) ?? null; },
@@ -68,13 +69,13 @@ const store: EstateStore = {
     return store.insert({ direction: 'out', kind: 'payout', status: 'reserved', amount: p.amount, idempotency_key: p.key, paybill: p.paybill, account: p.account, remarks: p.remarks, return_url: p.resultUrl, timeout_url: p.timeoutUrl });
   },
   async totals() { return totals(); },
-  async dueRelays(limit) { return rows.filter((r) => !r.relayed_at && r.payload && r.relay_attempts < 30).slice(0, limit); },
+  async dueRelays(limit) { return rows.filter((r) => !r.relayed_at && r.payload && r.relay_attempts < 30 && r.status !== 'verifying' && r.status !== 'rejected').slice(0, limit); },
   async recent(limit) { return rows.slice(-limit).reverse(); },
 };
 
 // ------------------------------------------------------- stand-in Safaricom
 const mode = { collect: true, payout: true, b2b: 'ok' as 'ok' | 'refuse' | 'hang' | 'zero' };
-const sent: { stk: Record<string, unknown>[]; b2b: Record<string, unknown>[] } = { stk: [], b2b: [] };
+const sent: { stk: Record<string, unknown>[]; b2b: Record<string, unknown>[]; tx: Record<string, unknown>[] } = { stk: [], b2b: [], tx: [] };
 let n = 0;
 // Unique per start, as Safaricom's are: a restarted stand-in must not reuse ids a test schema already holds
 const boot = Date.now().toString(36).slice(-5).toUpperCase();
@@ -94,7 +95,12 @@ const mpesa: EstateMpesa = {
     sent.b2b.push({ ...p, ConversationID: c, OriginatorConversationID: 'OC_GW_' + boot + '_' + n });
     return { ResponseCode: '0', ResponseDescription: 'Accept the service request successfully.', ConversationID: c, OriginatorConversationID: 'OC_GW_' + boot + '_' + n };
   },
-  async registerC2B() { return { ok: true, already: false, message: 'registered' }; },
+  async registerC2B() { return { ok: true, already: false, message: 'registered', raw: '{"ResponseCode":"0","ResponseDescription":"Success"}' }; },
+  async transactionStatus(p) {
+    const c = 'AG_TX_' + boot + '_' + ++n;
+    sent.tx.push({ ...p, ConversationID: c, OriginatorConversationID: 'OC_TX_' + boot + '_' + n });
+    return { ResponseCode: '0', ResponseDescription: 'Accept the service request successfully.', ConversationID: c, OriginatorConversationID: 'OC_TX_' + boot + '_' + n };
+  },
 };
 
 // MarketSync can be made unreachable, to prove nothing is lost while it is down
@@ -135,6 +141,20 @@ app.post('/__test/stk-result', async (req, res) => {
   res.json(await self('/api/gateway/estate/hook/' + settings.hook_token + '/stk', {
     Body: { stkCallback: { MerchantRequestID: 'MR', CheckoutRequestID: s.CheckoutRequestID, ResultCode: Number(req.body?.code ?? 0), ResultDesc: ok ? 'The service request is processed successfully.' : 'Request cancelled by user',
       ...(ok ? { CallbackMetadata: { Item: [{ Name: 'Amount', Value: s.amount }, { Name: 'MpesaReceiptNumber', Value: req.body?.receipt ?? 'STK' + n }, { Name: 'PhoneNumber', Value: s.phone }] } } : {}) } },
+  }));
+});
+// Safaricom's answer to a receipt check: { amount, status, credit, code }
+app.post('/__test/receipt-result', async (req, res) => {
+  const t = sent.tx[Number(req.body?.i ?? sent.tx.length - 1)];
+  if (!t) { res.status(404).json({}); return; }
+  const b = req.body ?? {};
+  const params = [
+    { Key: 'ReceiptNo', Value: t.receipt }, { Key: 'TransactionStatus', Value: b.status ?? 'Completed' },
+    { Key: 'Amount', Value: b.amount ?? 10 }, { Key: 'CreditPartyName', Value: b.credit ?? '4416792 - FPESA MARKETSYNC' },
+    { Key: 'DebitPartyName', Value: b.debit ?? '254700000071 - JANE TENANT' }, { Key: 'InitiatedTime', Value: '20261219124501' },
+  ];
+  res.json(await self('/api/gateway/estate/hook/' + settings.hook_token + (b.timeout ? '/receipt/timeout' : '/receipt/result'), {
+    Result: { ResultType: 0, ResultCode: b.code ?? 0, ResultDesc: b.code ? 'The transaction could not be found' : 'The service request is processed successfully.', OriginatorConversationID: t.OriginatorConversationID, ConversationID: t.ConversationID, ResultParameters: { ResultParameter: params } },
   }));
 });
 app.post('/__test/retry', async (_req, res) => res.json(await gateway.retryRelays(40, true)));

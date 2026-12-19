@@ -2634,6 +2634,7 @@ function EstatePanel(): JSX.Element {
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [newKey, setNewKey] = useState<string | null>(null);
+  const [rc, setRc] = useState({ receipt: '', account: '' });
 
   const load = useCallback(async () => {
     try { setD(await call<EstateView>('/admin/estate')); setError(null); }
@@ -2654,6 +2655,7 @@ function EstatePanel(): JSX.Element {
     relaying: 'Sending to MarketSync', claimed: 'Rent', not_ours: 'Not MarketSync\'s', prompted: 'Prompt sent',
     declined: 'Prompt not paid', merged: 'Counted once', reserved: 'Starting', pending: 'With Safaricom',
     sent: 'Paid out', failed: 'Not sent', unknown: 'Check statement',
+    verifying: 'Checking with Safaricom', rejected: 'Not confirmed',
   };
 
   return (
@@ -2713,6 +2715,23 @@ function EstatePanel(): JSX.Element {
           const r = await call<{ ok: boolean; message: string }>('/admin/estate/register', {});
           if (r.ok) setNotice(r.message); else setError(r.message);
         })}>{busy === 'register' ? 'Asking Safaricom…' : 'Register these with Safaricom'}</button>
+
+        <h3 style={{ marginTop: 18 }}>Recover a payment by receipt</h3>
+        <p className="note nomargin">
+          A tenant paid but nothing arrived? Enter the receipt from their M-Pesa SMS and the account they used.
+          FPESA Markets asks Safaricom about that receipt; only if Safaricom confirms it was paid into this paybill
+          is it recorded as rent and sent to MarketSync, with Safaricom&apos;s amount.
+        </p>
+        <div className="row">
+          <label>M-Pesa receipt<input value={rc.receipt} onChange={(e) => setRc({ ...rc, receipt: e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '') })} placeholder="e.g. SLK7Q2M4XP" /></label>
+          <label>Account the tenant used<input value={rc.account} onChange={(e) => setRc({ ...rc, account: e.target.value.toUpperCase() })} placeholder="e.g. KA27A20" /></label>
+        </div>
+        <button className="btn sm" disabled={!!busy || rc.receipt.length < 8 || !rc.account.trim()} onClick={() => void act('claim', async () => {
+          const r = await call<{ status: string; note?: string }>('/admin/estate/claim', rc);
+          setNotice(r.note ?? 'Asked Safaricom. The answer takes a few seconds — refresh the list below.');
+          setRc({ receipt: '', account: '' });
+          setTimeout(() => void load(), 6000);
+        })}>{busy === 'claim' ? 'Asking Safaricom…' : 'Check with Safaricom'}</button>
       </div>
 
       {d.recent.length > 0 && (

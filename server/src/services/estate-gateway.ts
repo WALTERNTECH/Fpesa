@@ -37,7 +37,9 @@ import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 
 export type LedgerStatus =
   | 'relaying' | 'claimed' | 'not_ours' | 'prompted' | 'declined' | 'merged'
-  | 'reserved' | 'pending' | 'sent' | 'failed' | 'unknown';
+  | 'reserved' | 'pending' | 'sent' | 'failed' | 'unknown'
+  /** a receipt being confirmed with Safaricom before it counts / one Safaricom did not confirm */
+  | 'verifying' | 'rejected';
 
 export type RelayTarget = 'confirm' | 'stk' | 'result' | 'timeout';
 
@@ -90,6 +92,8 @@ export interface EstateStore {
   saveSettings(patch: Partial<GatewaySettings>): Promise<void>;
   /** A reference the trading side issued (deposit, withdrawal, float top-up). */
   isTradingReference(ref: string): Promise<boolean>;
+  /** A receipt the trading side already holds (a trader's deposit). */
+  isTradingReceipt(receipt: string): Promise<boolean>;
   byReceipt(receipt: string): Promise<LedgerRow | null>;
   byCheckout(id: string): Promise<LedgerRow | null>;
   byConversation(ids: string[]): Promise<LedgerRow | null>;
@@ -114,7 +118,9 @@ export interface EstateMpesa {
   stkPush(p: { phone: string; amount: number; account: string; description: string; callbackUrl: string }): Promise<Record<string, unknown>>;
   stkQuery(checkoutRequestId: string): Promise<Record<string, unknown>>;
   b2b(p: { amount: number; paybill: string; account: string; remarks: string; resultUrl: string; timeoutUrl: string }): Promise<Record<string, unknown>>;
-  registerC2B(p: { confirmUrl: string; validateUrl: string }): Promise<{ ok: boolean; already: boolean; message: string }>;
+  registerC2B(p: { confirmUrl: string; validateUrl: string }): Promise<{ ok: boolean; already: boolean; message: string; raw?: string }>;
+  /** Asks Safaricom about one receipt; the answer comes to resultUrl. */
+  transactionStatus(p: { receipt: string; resultUrl: string; timeoutUrl: string }): Promise<Record<string, unknown>>;
 }
 
 export class EstateError extends Error {
@@ -153,7 +159,7 @@ export class EstateGateway {
   }
 
   // ------------------------------------------------------------ addresses
-  async hookUrls(): Promise<{ stk: string; result: string; timeout: string; confirm: string; validate: string }> {
+  async hookUrls(): Promise<{ stk: string; result: string; timeout: string; confirm: string; validate: string; txResult: string; txTimeout: string }> {
     const s = await this.store.settings();
     const base = this.opts.publicBase().replace(/\/+$/, '');
     // No "mpesa" or "safaricom" in any of these: Safaricom refuses to
@@ -164,6 +170,8 @@ export class EstateGateway {
       stk: estate + '/stk',
       result: estate + '/payout/result',
       timeout: estate + '/payout/timeout',
+      txResult: estate + '/receipt/result',
+      txTimeout: estate + '/receipt/timeout',
       confirm: paybill + '/confirm',
       validate: paybill + '/validate',
     };
@@ -465,11 +473,111 @@ export class EstateGateway {
     await this.relay(row.id);
   }
 
+  // ------------------------------------------------- recovering a receipt
+  /**
+   * A payment Safaricom never told us about (the tenant has the SMS, or it is
+   * on the statement). It is asked about by receipt with Safaricom's
+   * Transaction Status API, and only what Safaricom confirms — completed, paid
+   * INTO this paybill, its real amount — goes on the rent ledger and is passed
+   * to MarketSync, exactly as the missing notice would have been.
+   */
+  async claim(body: Record<string, unknown>): Promise<{ status: LedgerStatus | 'already'; note?: string }> {
+    const receipt = String(body.receipt ?? '').trim().toUpperCase();
+    const account = String(body.account ?? '').trim().slice(0, 60);
+    if (!/^[A-Z0-9]{8,12}$/.test(receipt)) throw new EstateError('BAD_RECEIPT', 'Enter the M-Pesa receipt, e.g. SLK7Q2M4XP');
+    if (!account) throw new EstateError('BAD_ACCOUNT', 'Enter the account number the tenant paid with');
+    if (await this.store.isTradingReceipt(receipt)) throw new EstateError('TRADING_RECEIPT', 'That receipt is a trading deposit on FPESA Markets, not rent', 409);
+    if (await this.store.isTradingReference(cleanRef(account))) throw new EstateError('TRADING_REFERENCE', 'That account belongs to FPESA Markets trading', 409);
+    if (!this.mpesa.status().payout) throw new EstateError('CHECK_OFF', 'Receipt checks need the payout initiator on FPESA Markets', 409);
+
+    const existing = await this.store.byReceipt(receipt);
+    if (existing && existing.status !== 'rejected') {
+      if (existing.status === 'relaying') await this.relay(existing.id);
+      return existing.status === 'claimed' || existing.status === 'not_ours'
+        ? { status: 'already', note: 'Safaricom already told FPESA Markets about this payment' }
+        : { status: existing.status };
+    }
+    const amount = Math.max(0, Math.round(Number(body.amount ?? 0)) || 0);
+    const notice = {
+      TransactionType: 'Pay Bill', TransID: receipt, TransTime: String(body.transTime ?? ''), TransAmount: String(amount),
+      BusinessShortCode: this.mpesa.status().shortcode, BillRefNumber: account, MSISDN: String(body.msisdn ?? ''),
+      FirstName: String(body.payerName ?? '').slice(0, 60), RecoveredBy: 'receipt-check',
+    };
+    const fields: Partial<LedgerRow> = {
+      direction: 'in', kind: 'paybill', status: 'verifying', amount, receipt, bill_ref: account,
+      msisdn: notice.MSISDN.slice(0, 80) || null, payload: { target: 'confirm', body: notice },
+      note: 'Checking with Safaricom', relay_attempts: 0, relay_error: null, relayed_at: null,
+    };
+    let rowId: string;
+    if (existing) { await this.store.update(existing.id, fields); rowId = existing.id; }
+    else rowId = (await this.store.insert(fields)).row.id;
+
+    const h = await this.hookUrls();
+    try {
+      const res = await this.mpesa.transactionStatus({ receipt, resultUrl: h.txResult, timeoutUrl: h.txTimeout });
+      if (String(res.ResponseCode ?? '0') !== '0') throw new Error(String(res.ResponseDescription ?? 'Safaricom refused the check'));
+      await this.store.update(rowId, {
+        conversation_id: String(res.ConversationID ?? '') || null,
+        originator_id: String(res.OriginatorConversationID ?? '') || null,
+      });
+      return { status: 'verifying', note: 'Asked Safaricom; the answer takes a few seconds' };
+    } catch (err) {
+      const why = err instanceof MpesaUnclear ? 'Safaricom did not answer — try again in a minute' : this.asRefusal(err).message;
+      await this.store.update(rowId, { status: 'rejected', note: why.slice(0, 300) });
+      throw new EstateError('CHECK_FAILED', why, 400);
+    }
+  }
+
+  async onReceiptAnswer(body: Record<string, unknown>, timedOut: boolean): Promise<void> {
+    const r = body?.Result as Record<string, unknown> | undefined;
+    if (!r) return;
+    const row = await this.store.byConversation([r.OriginatorConversationID, r.ConversationID].map((v) => String(v ?? '')).filter(Boolean));
+    if (!row || row.direction !== 'in' || row.status !== 'verifying') return;
+    if (timedOut || String(r.ResultCode) !== '0') {
+      await this.store.update(row.id, { status: 'rejected', note: (timedOut ? 'Safaricom timed out — ask again' : 'Safaricom: ' + String(r.ResultDesc ?? 'not confirmed')).slice(0, 300) });
+      return;
+    }
+    const list = (() => {
+      const c = r.ResultParameters as { ResultParameter?: unknown } | undefined;
+      const v = c?.ResultParameter;
+      return (Array.isArray(v) ? v : v ? [v] : []) as Array<{ Key?: string; Value?: unknown }>;
+    })();
+    const get = (k: string) => String(list.find((x) => x?.Key === k)?.Value ?? '').trim();
+    const shortcode = this.mpesa.status().shortcode;
+    const amount = Math.round(Number(get('Amount')));
+    const receipt = get('ReceiptNo').toUpperCase();
+    const problem =
+      receipt && receipt !== row.receipt ? 'Safaricom answered about a different receipt' :
+      !/complete/i.test(get('TransactionStatus')) ? 'Safaricom says it is ' + (get('TransactionStatus') || 'not completed') :
+      !shortcode || !get('CreditPartyName').startsWith(shortcode) ? 'That money was not paid into paybill ' + shortcode :
+      !(amount >= 1) ? 'Safaricom gave no amount' : null;
+    if (problem) {
+      await this.store.update(row.id, { status: 'rejected', note: problem.slice(0, 300) });
+      return;
+    }
+    // Safaricom's own figures replace whatever was typed
+    const debit = get('DebitPartyName'); // "2547XXXXXXXX - JANE DOE"
+    const phone = (debit.match(/^\s*(\d{9,12})/) ?? [])[1] ?? '';
+    const name = debit.includes(' - ') ? debit.split(' - ').slice(1).join(' - ').trim() : '';
+    const when = (get('InitiatedTime') || get('FinalisedTime')).replace(/\D/g, '').slice(0, 14);
+    const prev = (row.payload?.body ?? {}) as Record<string, unknown>;
+    const notice = {
+      ...prev, TransAmount: String(amount),
+      ...(phone && !prev.MSISDN ? { MSISDN: phone } : {}),
+      ...(name && !prev.FirstName ? { FirstName: name } : {}),
+      ...(when ? { TransTime: when } : {}),
+    };
+    await this.store.update(row.id, { status: 'relaying', amount, note: 'Confirmed by Safaricom', payload: { target: 'confirm', body: notice } });
+    await this.relay(row.id);
+  }
+
   // --------------------------------------------------------------- relays
   /** Passes Safaricom's message on to MarketSync. Failures are retried by the sweep. */
   async relay(id: string): Promise<void> {
     const row = await this.store.byId(id);
     if (!row?.payload) return;
+    // A recovered receipt is passed on only once Safaricom has confirmed it.
+    if (row.status === 'verifying' || row.status === 'rejected') return;
     const s = await this.store.settings();
     const url = row.payload.target === 'confirm'
       ? (s.enabled ? s.confirm_url : null)
@@ -529,17 +637,18 @@ export class EstateGateway {
     if (!(await this.baseAnswers())) {
       throw new EstateError('BASE_UNREACHABLE', 'The trading site address ' + this.opts.publicBase() + ' does not answer, so nothing was registered. Check UPSTREAM_URL on the console deployment.', 409);
     }
-    let result: { ok: boolean; already: boolean; message: string };
+    let result: { ok: boolean; already: boolean; message: string; raw?: string };
     try {
       result = await this.mpesa.registerC2B({ confirmUrl: h.confirm, validateUrl: h.validate });
     } catch (err) {
       result = { ok: false, already: false, message: String((err as Error).message ?? err).slice(0, 300) };
     }
-    const message = result.ok
+    const raw = result.raw ? ' Safaricom replied: ' + result.raw.slice(0, 300) : '';
+    const message = (result.ok
       ? 'Registered: paybill payments now reach FPESA Markets'
       : result.already
         ? 'Safaricom says this paybill already has payment addresses. If they are not the ones below, ask Safaricom (apisupport@safaricom.co.ke) to change them to these.'
-        : 'Safaricom refused: ' + result.message;
+        : 'Safaricom refused: ' + result.message) + raw;
     await this.store.saveSettings({
       c2b_result: message,
       ...(result.ok ? { c2b_registered_at: new Date().toISOString() } : {}),

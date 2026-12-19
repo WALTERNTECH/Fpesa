@@ -93,20 +93,51 @@ export const estateMpesa: EstateMpesa = {
   async registerC2B(p) {
     const c = paymentConfig.get();
     const body = { ShortCode: c.shortcode, ResponseType: 'Completed', ConfirmationURL: p.confirmUrl, ValidationURL: p.validateUrl };
-    const already = (e: unknown) => /already\s+registered/i.test(String((e as PaymentError)?.detail ?? (e as Error)?.message ?? ''));
+    const text = (e: unknown) => String((e as PaymentError)?.detail ?? (e as Error)?.message ?? '');
+    const already = (e: unknown) => /already\s+registered|duplicate/i.test(text(e));
+    // Success only when Safaricom says ResponseCode 0 — an HTTP 200 alone has
+    // been seen to carry a refusal. The raw reply is kept for the console.
+    const accepted = (r: Record<string, unknown>) => String(r.ResponseCode ?? r.responseCode ?? '') === '0' || /success/i.test(String(r.ResponseDescription ?? ''));
     try {
-      await post('/mpesa/c2b/v2/registerurl', body);
-      return { ok: true, already: false, message: 'registered' };
+      const r = await post<Record<string, unknown>>('/mpesa/c2b/v2/registerurl', body);
+      const raw = JSON.stringify(r);
+      if (accepted(r)) return { ok: true, already: false, message: 'registered', raw };
+      return { ok: false, already: /already|duplicate/i.test(raw), message: String(r.ResponseDescription ?? r.errorMessage ?? 'not accepted'), raw };
     } catch (err) {
-      if (already(err)) return { ok: false, already: true, message: 'already registered' };
+      if (already(err)) return { ok: false, already: true, message: 'already registered', raw: text(err) };
       try {
-        await post('/mpesa/c2b/v1/registerurl', body);
-        return { ok: true, already: false, message: 'registered (v1)' };
+        const r = await post<Record<string, unknown>>('/mpesa/c2b/v1/registerurl', body);
+        const raw = JSON.stringify(r);
+        if (accepted(r)) return { ok: true, already: false, message: 'registered (v1)', raw };
+        return { ok: false, already: /already|duplicate/i.test(raw), message: String(r.ResponseDescription ?? r.errorMessage ?? 'not accepted'), raw };
       } catch (err2) {
-        if (already(err2)) return { ok: false, already: true, message: 'already registered' };
-        const d = (err2 as PaymentError).detail ?? (err2 as Error).message;
-        return { ok: false, already: false, message: String(d).slice(0, 300) };
+        if (already(err2)) return { ok: false, already: true, message: 'already registered', raw: text(err2) };
+        return { ok: false, already: false, message: text(err2).slice(0, 300), raw: 'v2: ' + text(err).slice(0, 200) + ' | v1: ' + text(err2).slice(0, 200) };
       }
+    }
+  },
+
+  async transactionStatus(p) {
+    const c = paymentConfig.get();
+    await accessToken();
+    const credential = securityCredential();
+    try {
+      return await post<Record<string, unknown>>('/mpesa/transactionstatus/v1/query', {
+        Initiator: c.initiatorName,
+        SecurityCredential: credential,
+        CommandID: 'TransactionStatusQuery',
+        TransactionID: p.receipt,
+        OriginalConversationID: '',
+        PartyA: c.shortcode,
+        IdentifierType: '4',
+        ResultURL: p.resultUrl,
+        QueueTimeOutURL: p.timeoutUrl,
+        Remarks: 'Receipt check',
+        Occasion: 'Receipt check',
+      });
+    } catch (err) {
+      if (unclear(err)) throw new MpesaUnclear((err as PaymentError).detail ?? (err as Error).message);
+      throw err;
     }
   },
 };

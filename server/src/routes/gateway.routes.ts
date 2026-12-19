@@ -11,6 +11,8 @@ import { EstateError, type EstateGateway } from '../services/estate-gateway.js';
  *     POST /estate/stk/query         how a prompt ended
  *     POST /estate/payout            a B2B payout to a bank (idempotent on key)
  *     POST /estate/payout/resolve    a held payout, settled from the statement
+ *     POST /estate/claim             a missed payment, by receipt: confirmed with
+ *                                    Safaricom (Transaction Status), then passed on
  *
  *   Safaricom, behind the secret token in the address
  *     POST /estate/hook/:token/stk | /payout/result | /payout/timeout
@@ -46,6 +48,7 @@ export function gatewayRouter(gateway: () => EstateGateway): Router {
   r.post('/estate/stk/query', authed((b) => gw().stkQuery(b)));
   r.post('/estate/payout', authed((b) => gw().payout(b)));
   r.post('/estate/payout/resolve', authed((b) => gw().resolvePayout(b)));
+  r.post('/estate/claim', authed((b) => gw().claim(b)));
 
   // Safaricom does not sign callbacks: the token is the gate, and every
   // amount is checked against what was asked for or kept in the ledger.
@@ -73,6 +76,14 @@ export function gatewayRouter(gateway: () => EstateGateway): Router {
   });
   r.post('/estate/hook/:token/payout/timeout', token, async (req, res) => {
     await gw().onPayoutAnswer(body(req), true).catch((e) => console.error('[gateway] payout timeout:', e));
+    res.json(ack);
+  });
+  r.post('/estate/hook/:token/receipt/result', token, async (req, res) => {
+    await gw().onReceiptAnswer(body(req), false).catch((e) => console.error('[gateway] receipt result:', e));
+    res.json(ack);
+  });
+  r.post('/estate/hook/:token/receipt/timeout', token, async (req, res) => {
+    await gw().onReceiptAnswer(body(req), true).catch((e) => console.error('[gateway] receipt timeout:', e));
     res.json(ack);
   });
   r.post('/paybill/:token/validate', token, async (req, res) => {
@@ -109,5 +120,7 @@ export function estateAdminRouter(gateway: () => EstateGateway): Router {
   r.post('/enable', run(async (b) => { await gateway().setEnabled(b.on === true); return gateway().view(); }));
   r.post('/register', run(() => gateway().registerPaybill()));
   r.post('/resolve', run((b) => gateway().resolvePayout({ id: b.id, outcome: b.outcome, note: b.note })));
+  // A payment Safaricom never announced: checked by receipt, then passed on
+  r.post('/claim', run((b) => gateway().claim(b)));
   return r;
 }

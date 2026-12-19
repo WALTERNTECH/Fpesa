@@ -43,6 +43,12 @@ export const estateStore: EstateStore = {
     return (data ?? []).length > 0;
   },
 
+  async isTradingReceipt(receipt: string): Promise<boolean> {
+    const { data, error } = await db.from('transactions').select('id').eq('mpesa_receipt', receipt).limit(1);
+    if (error) fail('trading receipt lookup', error);
+    return (data ?? []).length > 0;
+  },
+
   async byReceipt(receipt: string) {
     const { data, error } = await db.from('estate_ledger').select('*').eq('receipt', receipt).maybeSingle();
     if (error) fail('by receipt', error);
@@ -125,6 +131,7 @@ export const estateStore: EstateStore = {
   async dueRelays(limit: number) {
     const { data, error } = await db.from('estate_ledger').select('*')
       .is('relayed_at', null).not('payload', 'is', null).lt('relay_attempts', 30)
+      .not('status', 'in', '(verifying,rejected)')
       .lt('created_at', new Date(Date.now() - 20_000).toISOString())
       .order('created_at', { ascending: true }).limit(limit);
     if (error) fail('due relays', error);

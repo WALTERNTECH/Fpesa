@@ -79,6 +79,8 @@ export function gatewayRouter(gateway: () => EstateGateway): Router {
     await gw().onPayoutAnswer(body(req), true).catch((e) => console.error('[gateway] payout timeout:', e));
     res.json(ack);
   });
+  // Safaricom may post here about the pull registration; the sweep does the asking
+  r.post('/estate/hook/:token/pull', token, (_req, res) => { res.json(ack); });
   r.post('/estate/hook/:token/move/result', token, async (req, res) => {
     await gw().onMoveAnswer(body(req), false).catch((e) => console.error('[gateway] move result:', e));
     res.json(ack);
@@ -142,6 +144,9 @@ export function estateAdminRouter(gateway: () => EstateGateway): Router {
   r.post('/balance', run(() => gateway().requestBalance()));
   // Utility → Working for bank payouts: once by hand, or automatically when one is short
   r.post('/move', run((b) => gateway().moveToWorking(b.amount)));
+  // Backup for missing paybill notices: Safaricom's Pull Transactions API
+  r.post('/pull/register', run((b) => gateway().registerPull(b.nominated)));
+  r.post('/pull/run', run(() => gateway().pullOnce()));
   r.post('/auto-topup', run(async (b) => { await gateway().setAutoTopup(b.on === true); return gateway().view(); }));
   return r;
 }

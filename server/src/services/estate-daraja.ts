@@ -132,6 +132,20 @@ export const estateMpesa: EstateMpesa = {
     }
   },
 
+  async pullRegister(p) {
+    const c = paymentConfig.get();
+    return post<Record<string, unknown>>('/pulltransactions/v1/register', {
+      ShortCode: c.shortcode, RequestType: 'Pull', NominatedNumber: p.nominatedNumber, CallBackURL: p.callbackUrl,
+    });
+  },
+
+  async pullQuery(p) {
+    const c = paymentConfig.get();
+    return post<Record<string, unknown>>('/pulltransactions/v1/query', {
+      ShortCode: c.shortcode, StartDate: p.start, EndDate: p.end, OffSetValue: String(p.offset),
+    });
+  },
+
   async moveToWorking(p) {
     const c = paymentConfig.get();
     await accessToken();

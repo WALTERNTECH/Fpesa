@@ -2611,6 +2611,7 @@ type MailView = {
  */
 /* ------------------------------------------------- real-estate gateway */
 type EstateView = {
+  pull: { registeredAt?: string | null; nominated?: string | null; lastAt?: string | null; lastResult?: string | null; found?: number } | null;
   autoTopup: boolean;
   topup: { status: 'asked' | 'ok' | 'failed'; at: string; amount: number; message?: string } | null;
   balance: { status: 'asked' | 'ok' | 'failed'; at: string; message?: string; accounts?: Array<{ name: string; available: number }> } | null;
@@ -2639,6 +2640,7 @@ function EstatePanel(): JSX.Element {
   const [newKey, setNewKey] = useState<string | null>(null);
   const [rc, setRc] = useState({ receipt: '', account: '' });
   const [moveAmt, setMoveAmt] = useState('');
+  const [nominated, setNominated] = useState('');
 
   const load = useCallback(async () => {
     try { setD(await call<EstateView>('/admin/estate')); setError(null); }
@@ -2766,6 +2768,25 @@ function EstatePanel(): JSX.Element {
           const r = await call<{ ok: boolean; message: string }>('/admin/estate/register', {});
           if (r.ok) setNotice(r.message); else setError(r.message);
         })}>{busy === 'register' ? 'Asking Safaricom…' : 'Register these with Safaricom'}</button>
+
+        <h3 style={{ marginTop: 18 }}>Backup: ask Safaricom for payments (Pull)</h3>
+        <p className="note nomargin">
+          If Safaricom does not send paybill notices, the gateway can ask instead: every minute it fetches the
+          paybill&apos;s latest payments and records any it has not seen (trading ones stay with trading).
+          It needs the paybill&apos;s nominated M-Pesa number, and Safaricom may need to enable Pull for your app.
+        </p>
+        <div className="row" style={{ alignItems: 'flex-end' }}>
+          <label>Nominated M-Pesa number<input inputMode="tel" value={nominated} onChange={(e) => setNominated(e.target.value.replace(/[^0-9+]/g, '').slice(0, 13))} placeholder={d.pull?.nominated ?? 'e.g. 0712345678'} /></label>
+          <button className="btn sm" disabled={!!busy || nominated.replace(/\D/g, '').length < 9} onClick={() => void act('pull', async () => {
+            const r = await call<{ registeredAt?: string | null; lastResult?: string }>('/admin/estate/pull/register', { nominated });
+            if (r.registeredAt) setNotice(r.lastResult ?? 'Registered'); else setError(r.lastResult ?? 'Not registered');
+          })}>{busy === 'pull' ? 'Asking…' : d.pull?.registeredAt ? 'Register again' : 'Turn on'}</button>
+          {d.pull?.registeredAt && <button className="btn sm ghost" disabled={!!busy} onClick={() => void act('pullrun', async () => {
+            const r = await call<{ tried: number; found: number }>('/admin/estate/pull/run', {});
+            setNotice('Checked ' + r.tried + ' payments, ' + r.found + ' new.');
+          })}>{busy === 'pullrun' ? 'Checking…' : 'Check now'}</button>}
+        </div>
+        {d.pull?.lastResult && <p className={d.pull.registeredAt ? 'preview' : 'preview bad'}>{d.pull.registeredAt ? 'On' : 'Off'}{d.pull.lastAt ? ' · ' + ago(d.pull.lastAt) + ' ago' : ''}: {d.pull.lastResult}</p>}
 
         <h3 style={{ marginTop: 18 }}>Recover a payment by receipt</h3>
         <p className="note nomargin">

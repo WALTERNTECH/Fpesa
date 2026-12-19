@@ -130,6 +130,14 @@ cronRouter.get('/sweep', (req, res, next) => {
     report.reconciled = false;
   }
 
+  // Paybill payments Safaricom never announced, asked for instead.
+  try {
+    report.pulled = await estateGateway.pullOnce();
+  } catch (err) {
+    console.error('[cron] estate pull failed:', err);
+    report.pulled = 'failed';
+  }
+
   // Paybill payments and Safaricom answers MarketSync has not heard yet.
   try {
     report.estate = await estateGateway.retryRelays();

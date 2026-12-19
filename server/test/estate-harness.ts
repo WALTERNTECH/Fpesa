@@ -103,6 +103,8 @@ const mpesa: EstateMpesa = {
     return { ResponseCode: '0', ResponseDescription: 'Accept the service request successfully.', ConversationID: c, OriginatorConversationID: c };
   },
   async registerC2B() { return { ok: true, already: false, message: 'registered', raw: '{"ResponseCode":"0","ResponseDescription":"Success"}' }; },
+  async pullRegister() { return { ResponseRefID: 'PULL1', ResponseStatus: '1000', ShortCode: '4416792', ResponseDescription: 'ShortCode registered successfully' }; },
+  async pullQuery() { return { ResponseRefID: 'Q' + ++n, ResponseCode: '1000', ResponseMessage: 'Success', Response: [pullQueue.splice(0)] }; },
   async moveToWorking(p) {
     const c = 'AG_MV_' + boot + '_' + ++n;
     sent.b2b.push({ ...p, channel: 'move', ConversationID: c, OriginatorConversationID: 'OC_MV_' + boot + '_' + n });
@@ -116,6 +118,7 @@ const mpesa: EstateMpesa = {
   },
 };
 
+const pullQueue: Array<Record<string, unknown>> = [];
 // MarketSync can be made unreachable, to prove nothing is lost while it is down
 let marketsyncDown = false;
 const relayFetch: typeof fetch = (url, init) => marketsyncDown ? Promise.reject(new Error('connect ECONNREFUSED')) : fetch(url, init);
@@ -171,6 +174,9 @@ app.post('/__test/receipt-result', async (req, res) => {
   }));
 });
 // Safaricom's balance answer: { working, utility }
+app.post('/__test/pull-register', async (_req, res) => res.json(await gateway.registerPull('0712345678')));
+app.post('/__test/pull-add', (req, res) => { pullQueue.push(req.body); res.json({ queued: pullQueue.length }); });
+app.post('/__test/pull-run', async (_req, res) => res.json(await gateway.pullOnce()));
 app.post('/__test/auto-topup', async (req, res) => { await gateway.setAutoTopup(req.body?.on === true); res.json({ ok: true }); });
 app.post('/__test/move-result', async (req, res) => {
   const m = [...sent.b2b].reverse().find((x) => x.channel === 'move');

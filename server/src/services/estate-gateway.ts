@@ -86,6 +86,17 @@ export type GatewaySettings = {
   /** Move what a short bank payout needs from Utility to Working, by itself */
   auto_topup?: boolean;
   topup?: Topup | null;
+  /** Safaricom's Pull Transactions API: the backup for paybill notices that never arrive */
+  pull?: PullState | null;
+};
+
+export type PullState = {
+  registeredAt?: string | null;
+  nominated?: string | null;
+  cursor?: string | null;
+  lastAt?: string | null;
+  lastResult?: string | null;
+  found?: number;
 };
 
 export type Topup = {
@@ -143,6 +154,9 @@ export interface EstateMpesa {
   /** To an M-Pesa number (B2C). Answers like b2b: ResponseCode, ConversationID, OriginatorConversationID. */
   b2c(p: { amount: number; phone: string; remarks: string; resultUrl: string; reference: string }): Promise<Record<string, unknown>>;
   registerC2B(p: { confirmUrl: string; validateUrl: string }): Promise<{ ok: boolean; already: boolean; message: string; raw?: string }>;
+  /** Pull Transactions: registered once, then asked for the paybill's payments in a time window. */
+  pullRegister(p: { nominatedNumber: string; callbackUrl: string }): Promise<Record<string, unknown>>;
+  pullQuery(p: { start: string; end: string; offset: number }): Promise<Record<string, unknown>>;
   /** Moves money inside the paybill from the Utility account to the Working account. */
   moveToWorking(p: { amount: number; resultUrl: string; timeoutUrl: string }): Promise<Record<string, unknown>>;
   /** Asks Safaricom for the paybill's account balances; the answer comes to resultUrl. */
@@ -187,7 +201,7 @@ export class EstateGateway {
   }
 
   // ------------------------------------------------------------ addresses
-  async hookUrls(): Promise<{ stk: string; result: string; timeout: string; confirm: string; validate: string; txResult: string; txTimeout: string; balResult: string; balTimeout: string; moveResult: string; moveTimeout: string }> {
+  async hookUrls(): Promise<{ stk: string; result: string; timeout: string; confirm: string; validate: string; txResult: string; txTimeout: string; balResult: string; balTimeout: string; moveResult: string; moveTimeout: string; pull: string }> {
     const s = await this.store.settings();
     const base = this.opts.publicBase().replace(/\/+$/, '');
     // No "mpesa" or "safaricom" in any of these: Safaricom refuses to
@@ -204,6 +218,7 @@ export class EstateGateway {
       balTimeout: estate + '/balance/timeout',
       moveResult: estate + '/move/result',
       moveTimeout: estate + '/move/timeout',
+      pull: estate + '/pull',
       confirm: paybill + '/confirm',
       validate: paybill + '/validate',
     };
@@ -346,6 +361,80 @@ export class EstateGateway {
     const ok = !timedOut && String(r.ResultCode) === '0';
     await this.store.saveSettings({ topup: { ...t, status: ok ? 'ok' : 'failed', at: new Date().toISOString(),
       message: ok ? 'Moved to the Working account' : (timedOut ? 'Safaricom timed out' : 'Safaricom: ' + String(r.ResultDesc ?? 'refused')).slice(0, 250) } });
+  }
+
+  // ------------------------------------------------ pulling missed payments
+  /**
+   * Safaricom does not always send paybill notices. The Pull Transactions API
+   * lets the gateway ask instead: every minute, the payments of the last few
+   * minutes, each handed to the same path as a notice (trading references
+   * stay with trading; a receipt already here is not counted twice).
+   */
+  async registerPull(nominatedIn: unknown): Promise<PullState> {
+    const nominated = String(nominatedIn ?? '').replace(/\D/g, '').replace(/^0(?=[17]\d{8}$)/, '254');
+    if (!/^254[17]\d{8}$/.test(nominated)) throw new EstateError('BAD_PHONE', 'Enter the paybill\'s nominated M-Pesa number, e.g. 0712345678');
+    const h = await this.hookUrls();
+    const s = await this.store.settings();
+    let next: PullState;
+    try {
+      const res = await this.mpesa.pullRegister({ nominatedNumber: nominated, callbackUrl: h.pull });
+      // Safaricom says success as ResponseCode or ResponseStatus 0 / 1000, or in the description
+      const codes = [res.ResponseCode, res.ResponseStatus].map((v) => String(v ?? ''));
+      const ok = codes.includes('0') || codes.includes('1000') || /success/i.test(String(res.ResponseDescription ?? ''));
+      next = { ...(s.pull ?? {}), nominated, lastAt: new Date().toISOString(),
+        registeredAt: ok ? new Date().toISOString() : s.pull?.registeredAt ?? null,
+        cursor: s.pull?.cursor ?? new Date(Date.now() - 6 * 3600_000).toISOString(),
+        lastResult: (ok ? 'Registered. ' : 'Not registered. ') + 'Safaricom replied: ' + JSON.stringify(res).slice(0, 220) };
+    } catch (err) {
+      next = { ...(s.pull ?? {}), nominated, lastAt: new Date().toISOString(), lastResult: 'Safaricom refused: ' + this.asRefusal(err).message.slice(0, 220) };
+    }
+    await this.store.saveSettings({ pull: next });
+    return next;
+  }
+
+  /** From the sweep: the payments since the last look, as notices. */
+  async pullOnce(): Promise<{ tried: number; found: number }> {
+    const s = await this.store.settings();
+    const p = s.pull;
+    if (!p?.registeredAt) return { tried: 0, found: 0 };
+    const now = Date.now();
+    // Overlap by 3 minutes so a payment on the edge is never missed (duplicates are ignored)
+    const from = Math.max(Date.parse(p.cursor ?? '') - 180_000 || now - 3600_000, now - 24 * 3600_000);
+    const eat = (ms: number) => {
+      const d = new Date(ms + 3 * 3600_000);
+      const z = (n: number) => String(n).padStart(2, '0');
+      return d.getUTCFullYear() + '-' + z(d.getUTCMonth() + 1) + '-' + z(d.getUTCDate()) + ' ' + z(d.getUTCHours()) + ':' + z(d.getUTCMinutes()) + ':' + z(d.getUTCSeconds());
+    };
+    let found = 0, tried = 0, last = '';
+    try {
+      for (let offset = 0, page = 0; page < 5; page++) {
+        const res = await this.mpesa.pullQuery({ start: eat(from), end: eat(now), offset });
+        last = String(res.ResponseMessage ?? res.ResponseDescription ?? '');
+        const raw = res.Response as unknown;
+        const items = (Array.isArray(raw) ? raw.flat(2) : []) as Array<Record<string, unknown>>;
+        if (!items.length) break;
+        for (const it of items) {
+          tried++;
+          const type = String(it.transactiontype ?? it.transactionType ?? '');
+          const amount = Math.round(Number(it.amount));
+          if (!/c2b/i.test(type) || !(amount >= 1)) continue; // money in only
+          const before = await this.store.byReceipt(String(it.transactionId ?? '').toUpperCase());
+          await this.onPaybillConfirm({
+            TransactionType: 'Pay Bill', TransID: String(it.transactionId ?? ''), TransAmount: String(amount),
+            BillRefNumber: String(it.billreference ?? it.billReference ?? ''), MSISDN: String(it.msisdn ?? ''),
+            TransTime: String(it.trxDate ?? '').replace(/\D/g, '').slice(0, 14), BusinessShortCode: this.mpesa.status().shortcode,
+            FirstName: String(it.sender ?? '').slice(0, 60), RecoveredBy: 'pull',
+          });
+          if (!before && (await this.store.byReceipt(String(it.transactionId ?? '').toUpperCase()))) found++;
+        }
+        if (items.length < 100) break;
+        offset += items.length;
+      }
+      await this.store.saveSettings({ pull: { ...p, cursor: new Date(now).toISOString(), lastAt: new Date(now).toISOString(), found: (p.found ?? 0) + found, lastResult: 'Checked ' + tried + ' payments' + (found ? ', ' + found + ' new' : '') + (last ? ' (' + last.slice(0, 80) + ')' : '') } });
+    } catch (err) {
+      await this.store.saveSettings({ pull: { ...p, lastAt: new Date(now).toISOString(), lastResult: 'Safaricom refused: ' + this.asRefusal(err).message.slice(0, 200) } });
+    }
+    return { tried, found };
   }
 
   async setAutoTopup(on: boolean): Promise<void> {
@@ -838,6 +927,7 @@ export class EstateGateway {
       balance: s.balance ?? null,
       autoTopup: !!s.auto_topup,
       topup: s.topup ?? null,
+      pull: s.pull ?? null,
       totals: await this.store.totals(),
       recent: (await this.store.recent(60)).map((r) => ({
         id: r.id, direction: r.direction, kind: r.kind, status: r.status, amount: r.amount,

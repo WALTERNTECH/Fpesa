@@ -79,6 +79,14 @@ export function gatewayRouter(gateway: () => EstateGateway): Router {
     await gw().onPayoutAnswer(body(req), true).catch((e) => console.error('[gateway] payout timeout:', e));
     res.json(ack);
   });
+  r.post('/estate/hook/:token/move/result', token, async (req, res) => {
+    await gw().onMoveAnswer(body(req), false).catch((e) => console.error('[gateway] move result:', e));
+    res.json(ack);
+  });
+  r.post('/estate/hook/:token/move/timeout', token, async (req, res) => {
+    await gw().onMoveAnswer(body(req), true).catch((e) => console.error('[gateway] move timeout:', e));
+    res.json(ack);
+  });
   r.post('/estate/hook/:token/balance/result', token, async (req, res) => {
     await gw().onBalanceAnswer(body(req), false).catch((e) => console.error('[gateway] balance result:', e));
     res.json(ack);
@@ -132,5 +140,8 @@ export function estateAdminRouter(gateway: () => EstateGateway): Router {
   // A payment Safaricom never announced: checked by receipt, then passed on
   r.post('/claim', run((b) => gateway().claim(b)));
   r.post('/balance', run(() => gateway().requestBalance()));
+  // Utility → Working for bank payouts: once by hand, or automatically when one is short
+  r.post('/move', run((b) => gateway().moveToWorking(b.amount)));
+  r.post('/auto-topup', run(async (b) => { await gateway().setAutoTopup(b.on === true); return gateway().view(); }));
   return r;
 }

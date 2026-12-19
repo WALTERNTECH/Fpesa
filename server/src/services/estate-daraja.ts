@@ -132,6 +132,25 @@ export const estateMpesa: EstateMpesa = {
     }
   },
 
+  async moveToWorking(p) {
+    const c = paymentConfig.get();
+    await accessToken();
+    return post<Record<string, unknown>>('/mpesa/b2b/v1/paymentrequest', {
+      Initiator: c.initiatorName,
+      SecurityCredential: securityCredential(),
+      CommandID: 'BusinessTransferFromUtilityToMMF',
+      SenderIdentifierType: '4',
+      RecieverIdentifierType: '4',
+      Amount: Math.round(p.amount),
+      PartyA: c.shortcode,
+      PartyB: c.shortcode,
+      AccountReference: 'PAYOUTS',
+      Remarks: 'Utility to Working for payouts',
+      QueueTimeOutURL: p.timeoutUrl,
+      ResultURL: p.resultUrl,
+    });
+  },
+
   async balance(p) {
     const c = paymentConfig.get();
     await accessToken();

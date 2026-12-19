@@ -103,6 +103,11 @@ const mpesa: EstateMpesa = {
     return { ResponseCode: '0', ResponseDescription: 'Accept the service request successfully.', ConversationID: c, OriginatorConversationID: c };
   },
   async registerC2B() { return { ok: true, already: false, message: 'registered', raw: '{"ResponseCode":"0","ResponseDescription":"Success"}' }; },
+  async moveToWorking(p) {
+    const c = 'AG_MV_' + boot + '_' + ++n;
+    sent.b2b.push({ ...p, channel: 'move', ConversationID: c, OriginatorConversationID: 'OC_MV_' + boot + '_' + n });
+    return { ResponseCode: '0', ConversationID: c, OriginatorConversationID: 'OC_MV_' + boot + '_' + n };
+  },
   async balance() { return { ResponseCode: '0', ConversationID: 'AG_BAL_' + boot + '_' + ++n, OriginatorConversationID: 'OC_BAL_' + boot + '_' + n }; },
   async transactionStatus(p) {
     const c = 'AG_TX_' + boot + '_' + ++n;
@@ -166,6 +171,14 @@ app.post('/__test/receipt-result', async (req, res) => {
   }));
 });
 // Safaricom's balance answer: { working, utility }
+app.post('/__test/auto-topup', async (req, res) => { await gateway.setAutoTopup(req.body?.on === true); res.json({ ok: true }); });
+app.post('/__test/move-result', async (req, res) => {
+  const m = [...sent.b2b].reverse().find((x) => x.channel === 'move');
+  if (!m) { res.status(404).json({}); return; }
+  res.json(await self('/api/gateway/estate/hook/' + settings.hook_token + '/move/result', {
+    Result: { ResultType: 0, ResultCode: req.body?.code ?? 0, ResultDesc: req.body?.code ? 'Refused' : 'The service request is processed successfully.', OriginatorConversationID: m.OriginatorConversationID, ConversationID: m.ConversationID },
+  }));
+});
 app.post('/__test/balance-result', async (req, res) => {
   const conv = settings.balance?.conv ?? '';
   const w = Number(req.body?.working ?? 0), u = Number(req.body?.utility ?? 0);

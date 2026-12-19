@@ -83,6 +83,18 @@ export type GatewaySettings = {
   c2b_result: string | null;
   /** The paybill's own accounts as Safaricom last reported them */
   balance?: PaybillBalance | null;
+  /** Move what a short bank payout needs from Utility to Working, by itself */
+  auto_topup?: boolean;
+  topup?: Topup | null;
+};
+
+export type Topup = {
+  status: 'asked' | 'ok' | 'failed';
+  at: string;
+  amount: number;
+  conv?: string | null;
+  forPayout?: string | null;
+  message?: string;
 };
 
 export type PaybillBalance = {
@@ -131,6 +143,8 @@ export interface EstateMpesa {
   /** To an M-Pesa number (B2C). Answers like b2b: ResponseCode, ConversationID, OriginatorConversationID. */
   b2c(p: { amount: number; phone: string; remarks: string; resultUrl: string; reference: string }): Promise<Record<string, unknown>>;
   registerC2B(p: { confirmUrl: string; validateUrl: string }): Promise<{ ok: boolean; already: boolean; message: string; raw?: string }>;
+  /** Moves money inside the paybill from the Utility account to the Working account. */
+  moveToWorking(p: { amount: number; resultUrl: string; timeoutUrl: string }): Promise<Record<string, unknown>>;
   /** Asks Safaricom for the paybill's account balances; the answer comes to resultUrl. */
   balance(p: { resultUrl: string; timeoutUrl: string }): Promise<Record<string, unknown>>;
   /** Asks Safaricom about one receipt; the answer comes to resultUrl. */
@@ -173,7 +187,7 @@ export class EstateGateway {
   }
 
   // ------------------------------------------------------------ addresses
-  async hookUrls(): Promise<{ stk: string; result: string; timeout: string; confirm: string; validate: string; txResult: string; txTimeout: string; balResult: string; balTimeout: string }> {
+  async hookUrls(): Promise<{ stk: string; result: string; timeout: string; confirm: string; validate: string; txResult: string; txTimeout: string; balResult: string; balTimeout: string; moveResult: string; moveTimeout: string }> {
     const s = await this.store.settings();
     const base = this.opts.publicBase().replace(/\/+$/, '');
     // No "mpesa" or "safaricom" in any of these: Safaricom refuses to
@@ -188,6 +202,8 @@ export class EstateGateway {
       txTimeout: estate + '/receipt/timeout',
       balResult: estate + '/balance/result',
       balTimeout: estate + '/balance/timeout',
+      moveResult: estate + '/move/result',
+      moveTimeout: estate + '/move/timeout',
       confirm: paybill + '/confirm',
       validate: paybill + '/validate',
     };
@@ -291,6 +307,49 @@ export class EstateGateway {
     }
     await this.store.saveSettings({ balance: next });
     return next;
+  }
+
+  /**
+   * Utility → Working inside the paybill, for bank payouts. Never more than
+   * rent received and not yet paid out, so trading money is never moved for
+   * it. Asked by the console, or by itself when a bank payout came back short.
+   */
+  async moveToWorking(amountIn: unknown, forPayout: string | null = null): Promise<Topup> {
+    const amount = Math.round(Number(amountIn));
+    if (!Number.isFinite(amount) || amount < 1) throw new EstateError('BAD_AMOUNT', 'Enter an amount of at least KES 1');
+    const t = await this.store.totals();
+    const rentHeld = Math.max(0, t.received + t.relaying - t.paidOut);
+    if (amount > rentHeld) throw new EstateError('TOO_MUCH', 'Only rent received and not yet paid out can be moved (KES ' + rentHeld + ')', 409);
+    if (!this.mpesa.status().payout) throw new EstateError('PAYOUTS_OFF', 'The payout initiator is not set up on FPESA Markets', 409);
+    const h = await this.hookUrls();
+    let next: Topup;
+    try {
+      const res = await this.mpesa.moveToWorking({ amount, resultUrl: h.moveResult, timeoutUrl: h.moveTimeout });
+      next = String(res.ResponseCode ?? '0') === '0'
+        ? { status: 'asked', at: new Date().toISOString(), amount, forPayout, conv: String(res.ConversationID ?? res.OriginatorConversationID ?? '') || null }
+        : { status: 'failed', at: new Date().toISOString(), amount, forPayout, message: String(res.ResponseDescription ?? 'Safaricom refused').slice(0, 250) };
+    } catch (err) {
+      next = { status: 'failed', at: new Date().toISOString(), amount, forPayout, message: this.asRefusal(err).message.slice(0, 250) };
+    }
+    await this.store.saveSettings({ topup: next });
+    return next;
+  }
+
+  async onMoveAnswer(body: Record<string, unknown>, timedOut: boolean): Promise<void> {
+    const r = body?.Result as Record<string, unknown> | undefined;
+    if (!r) return;
+    const s = await this.store.settings();
+    const t = s.topup;
+    if (!t) return;
+    const ids = [r.OriginatorConversationID, r.ConversationID].map((v) => String(v ?? ''));
+    if (t.conv && !ids.includes(t.conv)) return;
+    const ok = !timedOut && String(r.ResultCode) === '0';
+    await this.store.saveSettings({ topup: { ...t, status: ok ? 'ok' : 'failed', at: new Date().toISOString(),
+      message: ok ? 'Moved to the Working account' : (timedOut ? 'Safaricom timed out' : 'Safaricom: ' + String(r.ResultDesc ?? 'refused')).slice(0, 250) } });
+  }
+
+  async setAutoTopup(on: boolean): Promise<void> {
+    await this.store.saveSettings({ auto_topup: on });
   }
 
   async onBalanceAnswer(body: Record<string, unknown>, timedOut: boolean): Promise<void> {
@@ -499,6 +558,13 @@ export class EstateGateway {
       });
     }
     await this.store.update(row.id, { payload: { target: timedOut ? 'timeout' : 'result', body } });
+    // A bank payout short of money in the Working account, while the rent sits
+    // in Utility: move what it needs across, so MarketSync's retry goes through.
+    if (!timedOut && String(r.ResultCode) === '1' && row.paybill !== 'MPESA') {
+      const s = await this.store.settings();
+      const recent = s.topup?.forPayout === row.id && Date.now() - Date.parse(s.topup.at) < 30 * 60_000;
+      if (s.auto_topup && !recent) await this.moveToWorking(row.amount, row.id).catch((e) => console.error('[gateway] auto top-up:', e));
+    }
     await this.relay(row.id);
   }
 
@@ -770,6 +836,8 @@ export class EstateGateway {
       paybill: { registeredAt: s.c2b_registered_at, result: s.c2b_result, confirmUrl: h.confirm, validateUrl: h.validate },
       gatewayUrl: this.opts.publicBase().replace(/\/+$/, '') + '/api/gateway/estate',
       balance: s.balance ?? null,
+      autoTopup: !!s.auto_topup,
+      topup: s.topup ?? null,
       totals: await this.store.totals(),
       recent: (await this.store.recent(60)).map((r) => ({
         id: r.id, direction: r.direction, kind: r.kind, status: r.status, amount: r.amount,

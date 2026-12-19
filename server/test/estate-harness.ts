@@ -1,0 +1,143 @@
+/**
+ * The real-estate gateway on this machine, for the end-to-end test.
+ *
+ *   node_modules/.bin/tsx test/estate-harness.ts        (port 5391)
+ *
+ * Runs the real EstateGateway and its real routes, with two things swapped:
+ * the ledger lives in memory (mirroring fpesa_estate_reserve_payout and
+ * fpesa_estate_totals exactly), and Safaricom is a stand-in. Nothing here
+ * touches the database or moves money. /__test/* steers the stand-in and plays
+ * Safaricom's side: a paybill payment arriving, a payout result, a timeout.
+ */
+import { randomUUID } from 'node:crypto';
+import express from 'express';
+import {
+  EstateError, EstateGateway, MpesaUnclear,
+  type EstateMpesa, type EstateStore, type GatewaySettings, type LedgerRow, type Totals,
+} from '../src/services/estate-gateway.js';
+import { gatewayRouter } from '../src/routes/gateway.routes.js';
+
+const PORT = Number(process.env.PORT ?? 5391);
+const BASE = 'http://localhost:' + PORT;
+
+// ------------------------------------------------------------ memory ledger
+let settings: GatewaySettings = {
+  key_hash: null, key_hint: null, key_created_at: null, hook_token: randomUUID().replace(/-/g, ''),
+  enabled: false, confirm_url: null, validate_url: null, connected_at: null, c2b_registered_at: null, c2b_result: null,
+};
+const rows: LedgerRow[] = [];
+const trading = new Set(['D3FA9B0C12E', 'DA12F3B9C01']); // the second one looks like a pay code on purpose
+
+function totals(): Totals {
+  const sum = (f: (r: LedgerRow) => boolean) => rows.filter(f).reduce((s, r) => s + r.amount, 0);
+  const inn = (st: string[]) => (r: LedgerRow) => r.direction === 'in' && st.includes(r.status);
+  const out = (st: string[]) => (r: LedgerRow) => r.direction === 'out' && st.includes(r.status);
+  return {
+    received: sum(inn(['claimed'])), relaying: sum(inn(['relaying'])), paidOut: sum(out(['sent'])),
+    inFlight: sum(out(['reserved', 'pending', 'unknown'])),
+    available: sum(inn(['claimed', 'relaying'])) - sum(out(['reserved', 'pending', 'sent', 'unknown'])),
+    unclaimed: sum(inn(['not_ours'])),
+  };
+}
+const now = () => new Date().toISOString();
+const store: EstateStore = {
+  async settings() { return { ...settings }; },
+  async saveSettings(p) { settings = { ...settings, ...p }; },
+  async isTradingReference(ref) { return /^[DWF][0-9A-F]{10}$/.test(ref) && trading.has(ref); },
+  async byReceipt(x) { return rows.find((r) => r.receipt === x) ?? null; },
+  async byCheckout(x) { return rows.find((r) => r.checkout_request_id === x) ?? null; },
+  async byConversation(ids) { return rows.find((r) => ids.includes(r.originator_id ?? '-') || ids.includes(r.conversation_id ?? '-')) ?? null; },
+  async byId(id) { return rows.find((r) => r.id === id) ?? null; },
+  async byKey(k) { return rows.find((r) => r.idempotency_key === k) ?? null; },
+  async insert(p) {
+    const twin = (p.receipt && rows.find((r) => r.receipt === p.receipt)) || (p.checkout_request_id && rows.find((r) => r.checkout_request_id === p.checkout_request_id));
+    if (twin) return { row: twin, created: false };
+    const row = {
+      id: randomUUID(), receipt: null, checkout_request_id: null, idempotency_key: null, conversation_id: null, originator_id: null,
+      bill_ref: null, msisdn: null, paybill: null, account: null, remarks: null, return_url: null, timeout_url: null, payload: null,
+      relay_attempts: 0, relay_error: null, relayed_at: null, note: null, created_at: now(), updated_at: now(), ...p,
+    } as LedgerRow;
+    rows.push(row);
+    return { row, created: true };
+  },
+  async update(id, p) { const r = rows.find((x) => x.id === id); if (r) Object.assign(r, p, { updated_at: now() }); },
+  async reservePayout(p) {
+    const twin = rows.find((r) => r.idempotency_key === p.key);
+    if (twin) return { row: twin, created: false };
+    if (p.amount > totals().available) throw new EstateError('FUNDS_SHORT', 'Not enough rent money has come in through FPESA Markets to cover this payout', 409);
+    return store.insert({ direction: 'out', kind: 'payout', status: 'reserved', amount: p.amount, idempotency_key: p.key, paybill: p.paybill, account: p.account, remarks: p.remarks, return_url: p.resultUrl, timeout_url: p.timeoutUrl });
+  },
+  async totals() { return totals(); },
+  async dueRelays(limit) { return rows.filter((r) => !r.relayed_at && r.payload && r.relay_attempts < 30).slice(0, limit); },
+  async recent(limit) { return rows.slice(-limit).reverse(); },
+};
+
+// ------------------------------------------------------- stand-in Safaricom
+const mode = { collect: true, payout: true, b2b: 'ok' as 'ok' | 'refuse' | 'hang' | 'zero' };
+const sent: { stk: Record<string, unknown>[]; b2b: Record<string, unknown>[] } = { stk: [], b2b: [] };
+let n = 0;
+// Unique per start, as Safaricom's are: a restarted stand-in must not reuse ids a test schema already holds
+const boot = Date.now().toString(36).slice(-5).toUpperCase();
+const mpesa: EstateMpesa = {
+  status: () => ({ shortcode: '4416792', environment: 'sandbox', collect: mode.collect, payout: mode.payout }),
+  async stkPush(p) {
+    const id = 'ws_CO_GW' + boot + ++n;
+    sent.stk.push({ ...p, CheckoutRequestID: id });
+    return { MerchantRequestID: 'MR' + n, CheckoutRequestID: id, ResponseCode: '0', ResponseDescription: 'Success. Request accepted for processing', CustomerMessage: 'Success' };
+  },
+  async stkQuery(id) { return { ResponseCode: '0', CheckoutRequestID: id, ResultCode: '1032', ResultDesc: 'Request cancelled by user' }; },
+  async b2b(p) {
+    if (mode.b2b === 'hang') throw new MpesaUnclear('timed out');
+    if (mode.b2b === 'refuse') throw new Error('Daraja /mpesa/b2b/v1/paymentrequest -> 400 Invalid Initiator');
+    if (mode.b2b === 'zero') return { ResponseCode: '1', ResponseDescription: 'Duplicate OriginatorConversationID' };
+    const c = 'AG_GW_' + boot + '_' + ++n;
+    sent.b2b.push({ ...p, ConversationID: c, OriginatorConversationID: 'OC_GW_' + boot + '_' + n });
+    return { ResponseCode: '0', ResponseDescription: 'Accept the service request successfully.', ConversationID: c, OriginatorConversationID: 'OC_GW_' + boot + '_' + n };
+  },
+  async registerC2B() { return { ok: true, already: false, message: 'registered' }; },
+};
+
+// MarketSync can be made unreachable, to prove nothing is lost while it is down
+let marketsyncDown = false;
+const relayFetch: typeof fetch = (url, init) => marketsyncDown ? Promise.reject(new Error('connect ECONNREFUSED')) : fetch(url, init);
+
+const gateway = new EstateGateway(store, mpesa, { publicBase: () => BASE, allowInsecureUrls: true, fetchImpl: relayFetch, relayTimeoutMs: 15_000 });
+
+// ---------------------------------------------------------------- the app
+const app = express();
+app.use(express.json({ limit: '64kb' }));
+app.use('/api/gateway', gatewayRouter(() => gateway));
+
+const self = (path: string, body: unknown) => fetch(BASE + path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }).then((r) => r.json());
+app.post('/__test/setup', async (_req, res) => {
+  const { key } = await gateway.newKey();
+  await gateway.setEnabled(true);
+  res.json({ key, url: BASE + '/api/gateway/estate', hookToken: settings.hook_token });
+});
+app.post('/__test/enable', async (req, res) => { await gateway.setEnabled(req.body?.on === true); res.json({ ok: true }); });
+app.post('/__test/mode', (req, res) => { Object.assign(mode, req.body ?? {}); res.json(mode); });
+app.post('/__test/marketsync-down', (req, res) => { marketsyncDown = req.body?.down === true; res.json({ marketsyncDown }); });
+// Safaricom's side
+app.post('/__test/paybill', async (req, res) => res.json(await self('/api/gateway/paybill/' + settings.hook_token + '/confirm', req.body)));
+app.post('/__test/validate', async (req, res) => res.json(await self('/api/gateway/paybill/' + settings.hook_token + '/validate', req.body)));
+app.post('/__test/payout-result', async (req, res) => {
+  const b = sent.b2b[Number(req.body?.i ?? sent.b2b.length - 1)];
+  if (!b) { res.status(404).json({}); return; }
+  const path = req.body?.timeout ? '/payout/timeout' : '/payout/result';
+  res.json(await self('/api/gateway/estate/hook/' + settings.hook_token + path, {
+    Result: { ResultType: 0, ResultCode: req.body?.code ?? 0, ResultDesc: req.body?.desc ?? 'The service request is processed successfully.', OriginatorConversationID: b.OriginatorConversationID, ConversationID: b.ConversationID, TransactionID: 'TX' + String(b.ConversationID).slice(-6) },
+  }));
+});
+app.post('/__test/stk-result', async (req, res) => {
+  const s = sent.stk[Number(req.body?.i ?? sent.stk.length - 1)];
+  if (!s) { res.status(404).json({}); return; }
+  const ok = String(req.body?.code ?? 0) === '0';
+  res.json(await self('/api/gateway/estate/hook/' + settings.hook_token + '/stk', {
+    Body: { stkCallback: { MerchantRequestID: 'MR', CheckoutRequestID: s.CheckoutRequestID, ResultCode: Number(req.body?.code ?? 0), ResultDesc: ok ? 'The service request is processed successfully.' : 'Request cancelled by user',
+      ...(ok ? { CallbackMetadata: { Item: [{ Name: 'Amount', Value: s.amount }, { Name: 'MpesaReceiptNumber', Value: req.body?.receipt ?? 'STK' + n }, { Name: 'PhoneNumber', Value: s.phone }] } } : {}) } },
+  }));
+});
+app.post('/__test/retry', async (_req, res) => res.json(await gateway.retryRelays(40, true)));
+app.get('/__test/state', async (_req, res) => res.json({ totals: totals(), rows, sent, settings: { ...settings, key_hash: settings.key_hash ? 'set' : null } }));
+
+app.listen(PORT, () => console.log('estate gateway harness on ' + BASE));

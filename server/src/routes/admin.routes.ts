@@ -10,6 +10,8 @@ import { priceFeed, SYMBOL } from '../services/prices.js';
 import { ALLOWED_DURATIONS, multiplierFor } from '../services/trading.js';
 import { winRateAt as sharedWinRateAt } from '../lib/stats.js';
 import { paymentsRouter } from './payments.routes.js';
+import { estateAdminRouter } from './gateway.routes.js';
+import { estateGateway } from '../services/estate-wiring.js';
 import { mailConfig } from '../services/mail-config.js';
 import { sendTest } from '../services/mailer.js';
 import { mailTemplates, PLACEHOLDERS, DEFAULTS, type TemplateKey } from '../services/mail-templates.js';
@@ -1156,6 +1158,8 @@ function normalCdf(z: number): number {
  * everything above.
  */
 adminRouter.use('/payments', paymentsRouter);
+// The real-estate gateway (FPESA MarketSync): key, switch, paybill addresses, rent ledger.
+adminRouter.use('/estate', estateAdminRouter(() => estateGateway));
 
 
 /**

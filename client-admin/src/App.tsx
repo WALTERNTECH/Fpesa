@@ -405,6 +405,7 @@ function Dashboard({ onOut }: { onOut: () => void }): JSX.Element {
         {tab === 'payments' && (
           <>
             <PaymentsPanel />
+            <EstatePanel />
             <MailPanel />
           </>
         )}
@@ -2608,6 +2609,149 @@ type MailView = {
  * The password is write-only. It is never sent back — the panel is told only
  * whether one is stored — so leaving the field blank keeps what is saved.
  */
+/* ------------------------------------------------- real-estate gateway */
+type EstateView = {
+  publicBase: string;
+  publicBaseOk: boolean;
+  enabled: boolean;
+  key: { hint: string | null; createdAt: string | null } | null;
+  connectedAt: string | null;
+  marketsync: string | null;
+  paybill: { registeredAt: string | null; result: string | null; confirmUrl: string; validateUrl: string };
+  gatewayUrl: string;
+  totals: { received: number; relaying: number; paidOut: number; inFlight: number; available: number; unclaimed: number };
+  recent: Array<{ id: string; direction: 'in' | 'out'; kind: string; status: string; amount: number; receipt: string | null; account: string | null; note: string | null; createdAt: string }>;
+};
+
+/**
+ * FPESA MarketSync's rent goes through this paybill but is never trading
+ * money: it has its own ledger, and payouts are refused beyond what rent
+ * brought in. This is where it is connected and watched.
+ */
+function EstatePanel(): JSX.Element {
+  const [d, setD] = useState<EstateView | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [newKey, setNewKey] = useState<string | null>(null);
+
+  const load = useCallback(async () => {
+    try { setD(await call<EstateView>('/admin/estate')); setError(null); }
+    catch (err) { setError(err instanceof Error ? err.message : 'Could not load the gateway.'); }
+  }, []);
+  useEffect(() => { void load(); }, [load]);
+
+  const act = async (what: string, fn: () => Promise<void>): Promise<void> => {
+    setBusy(what); setError(null); setNotice(null);
+    try { await fn(); await load(); }
+    catch (err) { setError(err instanceof Error ? err.message : 'That did not work.'); }
+    finally { setBusy(null); }
+  };
+
+  if (!d) return <section><h2>Real estate (FPESA MarketSync)</h2>{error ? <div className="err">{error}</div> : <div className="muted">Loading…</div>}</section>;
+  const t = d.totals;
+  const statusLabel: Record<string, string> = {
+    relaying: 'Sending to MarketSync', claimed: 'Rent', not_ours: 'Not MarketSync\'s', prompted: 'Prompt sent',
+    declined: 'Prompt not paid', merged: 'Counted once', reserved: 'Starting', pending: 'With Safaricom',
+    sent: 'Paid out', failed: 'Not sent', unknown: 'Check statement',
+  };
+
+  return (
+    <section>
+      <h2>Real estate (FPESA MarketSync)</h2>
+      <p className="note nomargin">
+        Rent for FPESA MarketSync is paid into this paybill and its bank payouts leave from it, but it
+        is kept apart: it never touches trader balances or the book, and a payout is refused if rent
+        already received does not cover it.
+      </p>
+      {!d.publicBaseOk && <div className="err">The trading site address <b>{d.publicBase}</b> does not answer, so the addresses below would not work. Check UPSTREAM_URL on the console deployment before registering anything.</div>}
+      {!d.enabled && <div className="warn">The gateway is <b>off</b>. MarketSync can connect, but prompts and payouts are refused and paybill rent waits here until it is switched on.</div>}
+      {error && <div className="err">{error}</div>}
+      {notice && <div className="ok">{notice}</div>}
+
+      <div className="grid">
+        <Stat k="Rent on hand" v={'KSh ' + kes.format(t.available)} tone={t.available > 0 ? 'up' : undefined} />
+        <Stat k="Rent received" v={'KSh ' + kes.format(t.received)} />
+        <Stat k="Paid out" v={'KSh ' + kes.format(t.paidOut)} />
+        <Stat k="In flight" v={'KSh ' + kes.format(t.inFlight)} />
+      </div>
+      {t.unclaimed > 0 && <p className="preview bad">KSh {kes.format(t.unclaimed)} came into the paybill with an account that is neither a trading reference nor MarketSync rent. It is listed below.</p>}
+
+      <div className="adjust" style={{ marginTop: 14 }}>
+        <div className="row">
+          <label>Gateway address (paste in MarketSync)<input readOnly value={d.gatewayUrl} onFocus={(e) => e.currentTarget.select()} /></label>
+          <label>Connect key<input readOnly value={newKey ?? (d.key ? '•••• ' + (d.key.hint ?? '') : 'none yet')} onFocus={(e) => e.currentTarget.select()} /></label>
+        </div>
+        {newKey && <div className="warn">Copy this key now and paste it in the MarketSync admin console (M-Pesa → Through FPESA Markets). It is not shown again.</div>}
+        <p className="note nomargin">
+          {d.connectedAt ? <>MarketSync connected {ago(d.connectedAt)} ago from <b>{d.marketsync}</b>.</> : 'MarketSync has not connected yet.'}
+        </p>
+        <div className="row">
+          <button className="btn sm" disabled={!!busy} onClick={() => void act('key', async () => {
+            if (d.key && !window.confirm('Make a new key? MarketSync stops working until the new one is pasted there.')) return;
+            const k = await call<{ key: string }>('/admin/estate/key', {});
+            setNewKey(k.key);
+          })}>{busy === 'key' ? 'Making…' : d.key ? 'Make a new key' : 'Make the connect key'}</button>
+          <button className={'btn sm' + (d.enabled ? ' ghost' : '')} disabled={!!busy} onClick={() => void act('enable', async () => {
+            if (!d.enabled && !window.confirm('Switch the gateway on? MarketSync can then send M-Pesa prompts and bank payouts from this paybill (payouts only up to the rent received).')) return;
+            await call('/admin/estate/enable', { on: !d.enabled });
+            setNotice(d.enabled ? 'Gateway switched off.' : 'Gateway switched on.');
+          })}>{busy === 'enable' ? 'Saving…' : d.enabled ? 'Switch off' : 'Switch on'}</button>
+        </div>
+
+        <h3 style={{ marginTop: 18 }}>Paybill payments (C2B)</h3>
+        <p className="note nomargin">
+          For tenants paying through the paybill menu, Safaricom must send each payment here. Trading
+          references stay with trading; everything else is offered to MarketSync.
+        </p>
+        <div className="row">
+          <label>Confirmation URL<input readOnly value={d.paybill.confirmUrl} onFocus={(e) => e.currentTarget.select()} /></label>
+          <label>Validation URL<input readOnly value={d.paybill.validateUrl} onFocus={(e) => e.currentTarget.select()} /></label>
+        </div>
+        {d.paybill.result && <p className={d.paybill.registeredAt ? 'preview' : 'preview bad'}>{d.paybill.result}</p>}
+        <button className="btn sm ghost" disabled={!!busy} onClick={() => void act('register', async () => {
+          const r = await call<{ ok: boolean; message: string }>('/admin/estate/register', {});
+          if (r.ok) setNotice(r.message); else setError(r.message);
+        })}>{busy === 'register' ? 'Asking Safaricom…' : 'Register these with Safaricom'}</button>
+      </div>
+
+      {d.recent.length > 0 && (
+        <div className="scroll" style={{ marginTop: 12 }}>
+          <table>
+            <thead><tr><th>When</th><th></th><th>Amount</th><th>Account</th><th>Status</th><th>Note</th><th></th></tr></thead>
+            <tbody>
+              {d.recent.map((r) => (
+                <tr key={r.id}>
+                  <td>{new Date(r.createdAt).toLocaleString('en-KE')}</td>
+                  <td>{r.direction === 'in' ? (r.kind === 'stk' ? 'Prompt' : 'Paybill') : 'Payout'}</td>
+                  <td>{kes.format(r.amount)}</td>
+                  <td>{r.account ?? '—'}{r.receipt ? ' · ' + r.receipt : ''}</td>
+                  <td>{statusLabel[r.status] ?? r.status}</td>
+                  <td>{r.note ?? ''}</td>
+                  <td>
+                    {r.direction === 'out' && (r.status === 'unknown' || r.status === 'pending') && (
+                      <>
+                        <button className="btn sm ghost" disabled={!!busy} onClick={() => void act('r' + r.id, async () => {
+                          if (!window.confirm('Mark this payout as paid? Only if it is on the M-Pesa statement.')) return;
+                          await call('/admin/estate/resolve', { id: r.id, outcome: 'sent', note: 'Seen on the statement' });
+                        })}>Paid</button>{' '}
+                        <button className="btn sm ghost" disabled={!!busy} onClick={() => void act('r' + r.id, async () => {
+                          if (!window.confirm('Mark this payout as not sent? Only if it is NOT on the M-Pesa statement.')) return;
+                          await call('/admin/estate/resolve', { id: r.id, outcome: 'failed', note: 'Not on the statement' });
+                        })}>Not sent</button>
+                      </>
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </section>
+  );
+}
+
 function MailPanel(): JSX.Element {
   const [d, setD] = useState<MailView | null>(null);
   const [missing, setMissing] = useState<string[]>([]);

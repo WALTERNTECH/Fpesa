@@ -1,0 +1,584 @@
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
+
+/**
+ * The real-estate gateway: FPESA MarketSync's money through this paybill.
+ *
+ * ## Why it exists
+ *
+ * Safaricom gives a shortcode's C2B addresses to one system only, and the
+ * Daraja app for this shortcode belongs to FPESA Markets. So FPESA MarketSync
+ * (the rental platform) does not talk to Safaricom at all: it talks to this
+ * gateway, and the gateway talks to Safaricom with FPESA Markets' credentials.
+ *
+ *   rent in    tenant pays the paybill -> Safaricom -> /api/gateway/paybill
+ *              -> relayed to MarketSync, which says whether it is rent
+ *   prompts    MarketSync asks for an STK prompt -> sent from this shortcode,
+ *              Safaricom's answer relayed back
+ *   money out  MarketSync asks for a bank payout (agent share, or the 0.5%
+ *              fees) -> B2B from this shortcode, Safaricom's answer relayed back
+ *
+ * ## Why the books cannot mix
+ *
+ * Rent lives only in `estate_ledger`. It is never written to `transactions`,
+ * so it can never appear in a trader's balance, in the book's cash, or in the
+ * solvency guard's headroom. Payouts go the other way through
+ * `fpesa_estate_reserve_payout`, which refuses any payout that rent already
+ * received does not cover — trading money cannot leave through the estate
+ * door either. A paybill payment carrying a trading reference is the
+ * trading side's, and is never offered to MarketSync.
+ *
+ * ## Why it is written against interfaces
+ *
+ * The store and the Safaricom client are passed in. Production wires the
+ * database and Daraja (estate-wiring.ts); the end-to-end test wires memory and
+ * a stand-in Safaricom, so every path here can be exercised without moving a
+ * shilling.
+ */
+
+export type LedgerStatus =
+  | 'relaying' | 'claimed' | 'not_ours' | 'prompted' | 'declined' | 'merged'
+  | 'reserved' | 'pending' | 'sent' | 'failed' | 'unknown';
+
+export type RelayTarget = 'confirm' | 'stk' | 'result' | 'timeout';
+
+export type LedgerRow = {
+  id: string;
+  direction: 'in' | 'out';
+  kind: 'paybill' | 'stk' | 'payout';
+  status: LedgerStatus;
+  amount: number;
+  receipt: string | null;
+  checkout_request_id: string | null;
+  idempotency_key: string | null;
+  conversation_id: string | null;
+  originator_id: string | null;
+  bill_ref: string | null;
+  msisdn: string | null;
+  paybill: string | null;
+  account: string | null;
+  remarks: string | null;
+  return_url: string | null;
+  timeout_url: string | null;
+  payload: { target: RelayTarget; body: unknown } | null;
+  relay_attempts: number;
+  relay_error: string | null;
+  relayed_at: string | null;
+  note: string | null;
+  created_at: string;
+  updated_at: string;
+};
+
+export type GatewaySettings = {
+  key_hash: string | null;
+  key_hint: string | null;
+  key_created_at: string | null;
+  hook_token: string;
+  enabled: boolean;
+  confirm_url: string | null;
+  validate_url: string | null;
+  connected_at: string | null;
+  c2b_registered_at: string | null;
+  c2b_result: string | null;
+};
+
+export type Totals = {
+  received: number; relaying: number; paidOut: number; inFlight: number; available: number; unclaimed: number;
+};
+
+export interface EstateStore {
+  settings(): Promise<GatewaySettings>;
+  saveSettings(patch: Partial<GatewaySettings>): Promise<void>;
+  /** A reference the trading side issued (deposit, withdrawal, float top-up). */
+  isTradingReference(ref: string): Promise<boolean>;
+  byReceipt(receipt: string): Promise<LedgerRow | null>;
+  byCheckout(id: string): Promise<LedgerRow | null>;
+  byConversation(ids: string[]): Promise<LedgerRow | null>;
+  byKey(key: string): Promise<LedgerRow | null>;
+  /** Inserts, or returns the row already holding the same receipt / checkout id. */
+  insert(row: Partial<LedgerRow>): Promise<{ row: LedgerRow; created: boolean }>;
+  update(id: string, patch: Partial<LedgerRow>): Promise<void>;
+  /** Throws EstateError FUNDS_SHORT when rent on hand does not cover it. */
+  reservePayout(p: {
+    key: string; amount: number; paybill: string; account: string; remarks: string;
+    resultUrl: string; timeoutUrl: string;
+  }): Promise<{ row: LedgerRow; created: boolean }>;
+  totals(): Promise<Totals>;
+  dueRelays(limit: number): Promise<LedgerRow[]>;
+  recent(limit: number): Promise<LedgerRow[]>;
+  byId(id: string): Promise<LedgerRow | null>;
+}
+
+/** What the Safaricom side must do. Errors carry `sure`: Safaricom definitely did not act. */
+export interface EstateMpesa {
+  status(): { shortcode: string; environment: string; collect: boolean; payout: boolean };
+  stkPush(p: { phone: string; amount: number; account: string; description: string; callbackUrl: string }): Promise<Record<string, unknown>>;
+  stkQuery(checkoutRequestId: string): Promise<Record<string, unknown>>;
+  b2b(p: { amount: number; paybill: string; account: string; remarks: string; resultUrl: string; timeoutUrl: string }): Promise<Record<string, unknown>>;
+  registerC2B(p: { confirmUrl: string; validateUrl: string }): Promise<{ ok: boolean; already: boolean; message: string }>;
+}
+
+export class EstateError extends Error {
+  constructor(public code: string, message: string, public status = 400) {
+    super(message);
+  }
+}
+
+/** Thrown by an EstateMpesa when Safaricom may have acted (timeout, no answer). */
+export class MpesaUnclear extends Error {}
+
+export type GatewayOptions = {
+  /** The public address of the trading deployment, which Safaricom calls. */
+  publicBase: () => string;
+  /** Relays to MarketSync. Defaults to global fetch. */
+  fetchImpl?: typeof fetch;
+  /** Only for the local test: lets http://localhost addresses through. */
+  allowInsecureUrls?: boolean;
+  relayTimeoutMs?: number;
+};
+
+const sha256 = (s: string): string => createHash('sha256').update(s).digest('hex');
+
+/** Account numbers are compared without spaces, dashes or case. */
+const cleanRef = (s: unknown): string => String(s ?? '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+
+export class EstateGateway {
+  private fetchImpl: typeof fetch;
+
+  constructor(
+    private store: EstateStore,
+    private mpesa: EstateMpesa,
+    private opts: GatewayOptions
+  ) {
+    this.fetchImpl = opts.fetchImpl ?? fetch;
+  }
+
+  // ------------------------------------------------------------ addresses
+  async hookUrls(): Promise<{ stk: string; result: string; timeout: string; confirm: string; validate: string }> {
+    const s = await this.store.settings();
+    const base = this.opts.publicBase().replace(/\/+$/, '');
+    // No "mpesa" or "safaricom" in any of these: Safaricom refuses to
+    // register addresses that contain them.
+    const estate = base + '/api/gateway/estate/hook/' + s.hook_token;
+    const paybill = base + '/api/gateway/paybill/' + s.hook_token;
+    return {
+      stk: estate + '/stk',
+      result: estate + '/payout/result',
+      timeout: estate + '/payout/timeout',
+      confirm: paybill + '/confirm',
+      validate: paybill + '/validate',
+    };
+  }
+
+  async hookTokenMatches(token: string): Promise<boolean> {
+    const s = await this.store.settings();
+    const a = Buffer.from(String(token ?? ''));
+    const b = Buffer.from(s.hook_token);
+    return a.length === b.length && timingSafeEqual(a, b);
+  }
+
+  private checkUrl(raw: unknown, label: string): string {
+    const value = String(raw ?? '').trim();
+    let u: URL;
+    try {
+      u = new URL(value);
+    } catch {
+      throw new EstateError('BAD_URL', label + ' is not a web address');
+    }
+    const local = /^(localhost|127\.0\.0\.1)$/.test(u.hostname);
+    if (u.protocol === 'https:' && !local) return value;
+    if (this.opts.allowInsecureUrls && local) return value;
+    throw new EstateError('BAD_URL', label + ' must be a public https address');
+  }
+
+  /** Answers go only to the system that connected: same host as its confirmation hook. */
+  private async checkReturnUrl(raw: unknown, label: string): Promise<string> {
+    const url = this.checkUrl(raw, label);
+    const s = await this.store.settings();
+    if (!s.confirm_url) throw new EstateError('NOT_CONNECTED', 'Connect first (POST /connect)', 409);
+    if (new URL(url).host !== new URL(s.confirm_url).host) {
+      throw new EstateError('BAD_URL', label + ' must be on the connected host ' + new URL(s.confirm_url).host);
+    }
+    return url;
+  }
+
+  // ---------------------------------------------------------- connect key
+  /** Bearer key check for calls from MarketSync. */
+  async authenticate(header: string | undefined): Promise<void> {
+    const s = await this.store.settings();
+    const key = String(header ?? '').replace(/^Bearer\s+/i, '').trim();
+    if (!s.key_hash || !key) throw new EstateError('UNAUTHORISED', 'Connect key missing or wrong', 401);
+    const a = Buffer.from(sha256(key));
+    const b = Buffer.from(s.key_hash);
+    if (a.length !== b.length || !timingSafeEqual(a, b)) {
+      throw new EstateError('UNAUTHORISED', 'Connect key missing or wrong', 401);
+    }
+    if (!s.enabled) {
+      throw new EstateError('GATEWAY_OFF', 'The FPESA Markets operator has not switched the real-estate gateway on', 403);
+    }
+  }
+
+  /** Console: a new key, shown once. The old one stops working at once. */
+  async newKey(): Promise<{ key: string; hint: string }> {
+    const key = 'fpk_' + randomBytes(32).toString('base64url');
+    const hint = key.slice(-4);
+    await this.store.saveSettings({ key_hash: sha256(key), key_hint: hint, key_created_at: new Date().toISOString() });
+    return { key, hint };
+  }
+
+  async setEnabled(on: boolean): Promise<void> {
+    await this.store.saveSettings({ enabled: on });
+  }
+
+  // --------------------------------------------------------------- status
+  async status(): Promise<Record<string, unknown>> {
+    const s = await this.store.settings();
+    const m = this.mpesa.status();
+    return {
+      shortcode: m.shortcode,
+      environment: m.environment,
+      prompts: m.collect,
+      payouts: m.payout,
+      enabled: s.enabled,
+      connectedAt: s.connected_at,
+      paybillRegisteredAt: s.c2b_registered_at,
+      paybillResult: s.c2b_result,
+      totals: await this.store.totals(),
+    };
+  }
+
+  /** MarketSync says where its paybill hooks are. Saved; anything waiting is sent. */
+  async connect(body: Record<string, unknown>): Promise<Record<string, unknown>> {
+    const confirm = this.checkUrl(body.confirmUrl, 'confirmUrl');
+    const validate = body.validateUrl ? this.checkUrl(body.validateUrl, 'validateUrl') : null;
+    await this.store.saveSettings({ confirm_url: confirm, validate_url: validate, connected_at: new Date().toISOString() });
+    // Rent that arrived before MarketSync was connected was kept; send it now.
+    await this.retryRelays(20).catch(() => undefined);
+    return this.status();
+  }
+
+  // -------------------------------------------------------------- prompts
+  async stk(body: Record<string, unknown>): Promise<Record<string, unknown>> {
+    const amount = Math.round(Number(body.amount));
+    const account = cleanRef(body.account).slice(0, 12);
+    const phone = String(body.phone ?? '').trim();
+    const returnUrl = await this.checkReturnUrl(body.returnUrl, 'returnUrl');
+    if (!Number.isFinite(amount) || amount < 1) throw new EstateError('BAD_AMOUNT', 'Amount must be at least 1');
+    if (!account) throw new EstateError('BAD_ACCOUNT', 'Account is required');
+    if (!/\d{9,12}/.test(phone.replace(/\D/g, ''))) throw new EstateError('BAD_PHONE', 'Phone number is not valid');
+    if (await this.store.isTradingReference(account)) {
+      throw new EstateError('TRADING_REFERENCE', 'That account belongs to FPESA Markets trading');
+    }
+    if (!this.mpesa.status().collect) {
+      throw new EstateError('PROMPTS_OFF', 'M-Pesa prompts are not set up on FPESA Markets yet', 503);
+    }
+    const hooks = await this.hookUrls();
+    let res: Record<string, unknown>;
+    try {
+      res = await this.mpesa.stkPush({
+        phone, amount, account, description: String(body.description ?? 'Rent').slice(0, 13), callbackUrl: hooks.stk,
+      });
+    } catch (err) {
+      throw this.asRefusal(err);
+    }
+    const checkout = String(res.CheckoutRequestID ?? '');
+    if (!checkout) throw new EstateError('REFUSED', String(res.ResponseDescription ?? 'Safaricom did not accept the prompt'), 400);
+    await this.store.insert({
+      direction: 'in', kind: 'stk', status: 'prompted', amount, checkout_request_id: checkout,
+      bill_ref: account, msisdn: phone, return_url: returnUrl,
+    });
+    return res;
+  }
+
+  async stkQuery(body: Record<string, unknown>): Promise<Record<string, unknown>> {
+    const id = String(body.checkoutRequestId ?? '');
+    const row = id ? await this.store.byCheckout(id) : null;
+    // Only prompts sent for MarketSync can be asked about through here.
+    if (!row) throw new EstateError('NOT_FOUND', 'No such prompt', 404);
+    try {
+      return await this.mpesa.stkQuery(id);
+    } catch (err) {
+      throw this.asRefusal(err);
+    }
+  }
+
+  // ------------------------------------------------------------ money out
+  /**
+   * A bank payout for MarketSync. Answers like Safaricom would: 200 with the
+   * conversation ids when accepted; 4xx when it definitely did not go; 504
+   * when Safaricom did not say — MarketSync then holds it for a person to
+   * check, exactly as it does when it talks to Safaricom itself.
+   */
+  async payout(body: Record<string, unknown>): Promise<Record<string, unknown>> {
+    const key = String(body.key ?? '').trim();
+    const amount = Math.round(Number(body.amount));
+    const paybill = String(body.paybill ?? '').trim();
+    const account = String(body.account ?? '').trim().slice(0, 13);
+    const remarks = String(body.remarks ?? 'Payout').slice(0, 100);
+    const resultUrl = await this.checkReturnUrl(body.resultUrl, 'resultUrl');
+    const timeoutUrl = await this.checkReturnUrl(body.timeoutUrl, 'timeoutUrl');
+    if (key.length < 8) throw new EstateError('BAD_KEY', 'Every payout needs its own key (8+ characters)');
+    if (!/^\d{5,7}$/.test(paybill)) throw new EstateError('BAD_PAYBILL', 'The bank paybill must be 5 to 7 digits');
+    if (!account) throw new EstateError('BAD_ACCOUNT', 'The bank account number is required');
+    if (!this.mpesa.status().payout) {
+      throw new EstateError('PAYOUTS_OFF', 'Payouts are not set up on FPESA Markets yet (initiator and security credential)', 409);
+    }
+
+    const { row, created } = await this.store.reservePayout({ key, amount, paybill, account, remarks, resultUrl, timeoutUrl });
+    if (!created) return this.replay(row);
+
+    let res: Record<string, unknown>;
+    try {
+      res = await this.mpesa.b2b({ amount, paybill, account, remarks, resultUrl: (await this.hookUrls()).result, timeoutUrl: (await this.hookUrls()).timeout });
+    } catch (err) {
+      if (err instanceof MpesaUnclear) {
+        await this.store.update(row.id, { status: 'unknown', note: String(err.message).slice(0, 300) });
+        throw new EstateError('UNCLEAR', 'Safaricom did not answer; this payout is held until it is checked', 504);
+      }
+      const refusal = this.asRefusal(err);
+      await this.store.update(row.id, { status: 'failed', note: refusal.message.slice(0, 300) });
+      throw refusal;
+    }
+    if (String(res.ResponseCode ?? '') !== '0') {
+      const why = String(res.ResponseDescription ?? 'Safaricom refused the payout');
+      await this.store.update(row.id, { status: 'failed', note: why.slice(0, 300) });
+      throw new EstateError('REFUSED', why, 400);
+    }
+    await this.store.update(row.id, {
+      status: 'pending',
+      conversation_id: String(res.ConversationID ?? '') || null,
+      originator_id: String(res.OriginatorConversationID ?? '') || null,
+    });
+    return res;
+  }
+
+  /** The same key again (a retry of a request whose answer was lost). */
+  private replay(row: LedgerRow): Record<string, unknown> {
+    if (row.status === 'pending' || row.status === 'sent') {
+      return { ResponseCode: '0', ResponseDescription: 'Accept the service request successfully.', ConversationID: row.conversation_id, OriginatorConversationID: row.originator_id };
+    }
+    if (row.status === 'failed') throw new EstateError('REFUSED', row.note ?? 'This payout was refused', 400);
+    throw new EstateError('UNCLEAR', 'This payout is still being checked', 504);
+  }
+
+  /** MarketSync (or the console) checked the statement: it went, or it did not. */
+  async resolvePayout(body: { ids?: unknown; id?: unknown; key?: unknown; outcome?: unknown; note?: unknown }): Promise<{ status: LedgerStatus }> {
+    const outcome = body.outcome === 'sent' ? 'sent' : body.outcome === 'failed' ? 'failed' : null;
+    if (!outcome) throw new EstateError('BAD_OUTCOME', 'outcome must be sent or failed');
+    // By ledger id (console), or by MarketSync's ids: Safaricom's conversation
+    // ids when it answered, else the payout's own key (an unanswered request has no ids).
+    const ids = (Array.isArray(body.ids) ? body.ids : [body.ids]).filter(Boolean).map(String);
+    const row = body.id
+      ? await this.store.byId(String(body.id))
+      : (ids.length ? await this.store.byConversation(ids) : null) ?? (body.key ? await this.store.byKey(String(body.key)) : null);
+    if (!row || row.direction !== 'out') throw new EstateError('NOT_FOUND', 'No such payout', 404);
+    if (row.status === 'sent' || (row.status === 'failed' && outcome === 'failed')) return { status: row.status };
+    await this.store.update(row.id, { status: outcome, note: String(body.note ?? 'Settled by hand').slice(0, 300) });
+    return { status: outcome };
+  }
+
+  private asRefusal(err: unknown): EstateError {
+    if (err instanceof EstateError) return err;
+    const e = err as { message?: string; detail?: string | null; status?: number };
+    const text = String(e?.detail ?? e?.message ?? 'Safaricom refused the request');
+    return new EstateError('REFUSED', text.slice(0, 300), 400);
+  }
+
+  // --------------------------------------------------- Safaricom's answers
+  async onStkCallback(body: Record<string, unknown>): Promise<void> {
+    const cb = (body?.Body as { stkCallback?: Record<string, unknown> } | undefined)?.stkCallback;
+    if (!cb) return;
+    const row = await this.store.byCheckout(String(cb.CheckoutRequestID ?? ''));
+    if (!row) return; // a trading deposit; the wallet's own webhook has it
+    const ok = String(cb.ResultCode) === '0';
+    const items = ((cb.CallbackMetadata as { Item?: Array<{ Name?: string; Value?: unknown }> } | undefined)?.Item) ?? [];
+    const item = (n: string) => items.find((i) => i?.Name === n)?.Value;
+    const receipt = ok ? String(item('MpesaReceiptNumber') ?? '').toUpperCase() || null : null;
+    let status: LedgerStatus = ok ? 'claimed' : 'declined';
+    // The same money may already be here as a paybill confirmation: count it once.
+    if (receipt) {
+      const twin = await this.store.byReceipt(receipt);
+      if (twin && twin.id !== row.id) status = 'merged';
+    }
+    await this.store.update(row.id, {
+      status,
+      receipt: status === 'merged' ? null : receipt,
+      amount: ok ? Math.round(Number(item('Amount') ?? row.amount)) : row.amount,
+      note: status === 'merged' ? 'Same payment as receipt ' + receipt : ok ? null : String(cb.ResultDesc ?? '').slice(0, 300),
+      payload: { target: 'stk', body },
+    });
+    await this.relay(row.id);
+  }
+
+  async onPayoutAnswer(body: Record<string, unknown>, timedOut: boolean): Promise<void> {
+    const r = body?.Result as Record<string, unknown> | undefined;
+    if (!r) return;
+    const row = await this.store.byConversation([r.OriginatorConversationID, r.ConversationID].map((v) => String(v ?? '')).filter(Boolean));
+    if (!row || row.direction !== 'out') return;
+    const status: LedgerStatus = timedOut ? 'failed' : String(r.ResultCode) === '0' ? 'sent' : 'failed';
+    // Safaricom repeats results; a payout that went stays gone.
+    if (row.status !== 'sent') {
+      await this.store.update(row.id, {
+        status,
+        note: timedOut ? 'Queue timed out at Safaricom' : String(r.ResultDesc ?? '').slice(0, 300),
+        receipt: status === 'sent' ? (String(r.TransactionID ?? '') || null) : null,
+      });
+    }
+    await this.store.update(row.id, { payload: { target: timedOut ? 'timeout' : 'result', body } });
+    await this.relay(row.id);
+  }
+
+  /** Safaricom asks before money moves (only if validation is on for the paybill). */
+  async onPaybillValidate(body: Record<string, unknown>): Promise<{ ResultCode: string; ResultDesc: string }> {
+    const accept = { ResultCode: '0', ResultDesc: 'Accepted' };
+    try {
+      const ref = cleanRef(body.BillRefNumber);
+      if (!ref || (await this.store.isTradingReference(ref))) return accept;
+      const s = await this.store.settings();
+      if (!s.enabled || !s.validate_url) return accept;
+      const data = await this.post(s.validate_url, body, 4000);
+      if (data && typeof data === 'object' && 'ResultCode' in data) {
+        const d = data as { ResultCode: unknown; ResultDesc?: unknown };
+        return { ResultCode: String(d.ResultCode), ResultDesc: String(d.ResultDesc ?? '') };
+      }
+      return accept;
+    } catch {
+      // Never turn money away because MarketSync was slow.
+      return accept;
+    }
+  }
+
+  /** A paybill payment. Kept first, then offered to MarketSync. */
+  async onPaybillConfirm(body: Record<string, unknown>): Promise<void> {
+    const receipt = String(body.TransID ?? '').trim().toUpperCase();
+    const amount = Math.round(Number(body.TransAmount));
+    const ref = cleanRef(body.BillRefNumber);
+    if (!receipt || !Number.isFinite(amount) || amount < 1) return;
+    // Trading money (a deposit made by prompt also lands here): the trading side's own.
+    if (ref && (await this.store.isTradingReference(ref))) return;
+    const { row, created } = await this.store.insert({
+      direction: 'in', kind: 'paybill', status: 'relaying', amount, receipt,
+      bill_ref: String(body.BillRefNumber ?? '').slice(0, 60), msisdn: String(body.MSISDN ?? '').slice(0, 80),
+      payload: { target: 'confirm', body },
+    });
+    // Already counted under its prompt, or a repeat from Safaricom: nothing new.
+    if (!created && row.status !== 'relaying') return;
+    await this.relay(row.id);
+  }
+
+  // --------------------------------------------------------------- relays
+  /** Passes Safaricom's message on to MarketSync. Failures are retried by the sweep. */
+  async relay(id: string): Promise<void> {
+    const row = await this.store.byId(id);
+    if (!row?.payload) return;
+    const s = await this.store.settings();
+    const url = row.payload.target === 'confirm'
+      ? (s.enabled ? s.confirm_url : null)
+      : row.payload.target === 'timeout' ? row.timeout_url : row.return_url;
+    if (!url) {
+      await this.store.update(row.id, { relay_error: s.enabled ? 'MarketSync is not connected yet' : 'The gateway is switched off' });
+      return;
+    }
+    try {
+      const data = await this.post(url, row.payload.body, this.opts.relayTimeoutMs ?? 12_000);
+      const patch: Partial<LedgerRow> = { relayed_at: new Date().toISOString(), relay_error: null, relay_attempts: row.relay_attempts + 1 };
+      if (row.payload.target === 'confirm') {
+        // MarketSync answers { claimed: false } for an account that is not one of its own.
+        const claimed = !(data && typeof data === 'object' && (data as { claimed?: unknown }).claimed === false);
+        patch.status = claimed ? 'claimed' : 'not_ours';
+      }
+      await this.store.update(row.id, patch);
+    } catch (err) {
+      await this.store.update(row.id, { relay_error: String((err as Error).message).slice(0, 300), relay_attempts: row.relay_attempts + 1 });
+    }
+  }
+
+  /** From the sweep: everything MarketSync has not heard yet, with a growing pause. */
+  async retryRelays(limit = 40, force = false): Promise<{ tried: number }> {
+    const due = await this.store.dueRelays(limit * 2);
+    const now = Date.now();
+    const ready = due.filter((r) => {
+      const wait = Math.min(60_000 * 2 ** Math.max(0, r.relay_attempts - 1), 3_600_000);
+      return force || now - Date.parse(r.updated_at) >= wait - 5_000 || r.relay_attempts === 0;
+    }).slice(0, limit);
+    for (const r of ready) await this.relay(r.id);
+    return { tried: ready.length };
+  }
+
+  private async post(url: string, body: unknown, timeoutMs: number): Promise<unknown> {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+    try {
+      const res = await this.fetchImpl(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json', 'User-Agent': 'FPESA-Markets-Gateway/1' },
+        body: JSON.stringify(body),
+        signal: ctrl.signal,
+      });
+      const text = await res.text();
+      if (!res.ok) throw new Error('MarketSync answered ' + res.status);
+      try { return text ? JSON.parse(text) : null; } catch { return null; }
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  // ---------------------------------------------------------------- console
+  async registerPaybill(): Promise<{ ok: boolean; message: string; confirmUrl: string; validateUrl: string }> {
+    const h = await this.hookUrls();
+    // Registering an address that does not answer would send the paybill's money nowhere.
+    if (!(await this.baseAnswers())) {
+      throw new EstateError('BASE_UNREACHABLE', 'The trading site address ' + this.opts.publicBase() + ' does not answer, so nothing was registered. Check UPSTREAM_URL on the console deployment.', 409);
+    }
+    let result: { ok: boolean; already: boolean; message: string };
+    try {
+      result = await this.mpesa.registerC2B({ confirmUrl: h.confirm, validateUrl: h.validate });
+    } catch (err) {
+      result = { ok: false, already: false, message: String((err as Error).message ?? err).slice(0, 300) };
+    }
+    const message = result.ok
+      ? 'Registered: paybill payments now reach FPESA Markets'
+      : result.already
+        ? 'Safaricom says this paybill already has payment addresses. If they are not the ones below, ask Safaricom (apisupport@safaricom.co.ke) to change them to these.'
+        : 'Safaricom refused: ' + result.message;
+    await this.store.saveSettings({
+      c2b_result: message,
+      ...(result.ok ? { c2b_registered_at: new Date().toISOString() } : {}),
+    });
+    return { ok: result.ok, message, confirmUrl: h.confirm, validateUrl: h.validate };
+  }
+
+  /** Does the address Safaricom and MarketSync are given actually answer? */
+  private async baseAnswers(): Promise<boolean> {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 4000);
+    try {
+      const res = await this.fetchImpl(this.opts.publicBase().replace(/\/+$/, '') + '/api/health', { signal: ctrl.signal });
+      return res.ok;
+    } catch {
+      return false;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  async view(): Promise<Record<string, unknown>> {
+    const s = await this.store.settings();
+    const h = await this.hookUrls();
+    return {
+      publicBase: this.opts.publicBase(),
+      publicBaseOk: await this.baseAnswers(),
+      enabled: s.enabled,
+      key: s.key_hash ? { hint: s.key_hint, createdAt: s.key_created_at } : null,
+      connectedAt: s.connected_at,
+      marketsync: s.confirm_url ? new URL(s.confirm_url).host : null,
+      paybill: { registeredAt: s.c2b_registered_at, result: s.c2b_result, confirmUrl: h.confirm, validateUrl: h.validate },
+      gatewayUrl: this.opts.publicBase().replace(/\/+$/, '') + '/api/gateway/estate',
+      totals: await this.store.totals(),
+      recent: (await this.store.recent(60)).map((r) => ({
+        id: r.id, direction: r.direction, kind: r.kind, status: r.status, amount: r.amount,
+        receipt: r.receipt, account: r.direction === 'in' ? r.bill_ref : (r.paybill ? r.paybill + ' / ' + r.account : null),
+        note: r.note ?? r.relay_error, createdAt: r.created_at,
+      })),
+    };
+  }
+}

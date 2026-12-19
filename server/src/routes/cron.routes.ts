@@ -3,6 +3,7 @@ import { env } from '../env.js';
 import { priceFeed } from '../services/prices.js';
 import { tradingEngine } from '../services/trading.js';
 import { reconcileOnce } from '../services/wallet.js';
+import { estateGateway } from '../services/estate-wiring.js';
 import { db } from '../lib/db.js';
 import { timingSafeEqual } from 'node:crypto';
 
@@ -127,6 +128,14 @@ cronRouter.get('/sweep', (req, res, next) => {
   } catch (err) {
     console.error('[cron] reconciliation failed:', err);
     report.reconciled = false;
+  }
+
+  // Paybill payments and Safaricom answers MarketSync has not heard yet.
+  try {
+    report.estate = await estateGateway.retryRelays();
+  } catch (err) {
+    console.error('[cron] estate relays failed:', err);
+    report.estate = 'failed';
   }
 
   report.ms = Date.now() - started;

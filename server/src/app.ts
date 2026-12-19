@@ -22,6 +22,8 @@ import { adminRouter } from './routes/admin.routes.js';
 import { internalRouter } from './routes/internal.routes.js';
 import { sandboxRouter } from './routes/sandbox.routes.js';
 import { cronRouter } from './routes/cron.routes.js';
+import { gatewayRouter } from './routes/gateway.routes.js';
+import { estateGateway } from './services/estate-wiring.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const isAdmin = env.appMode === 'admin';
@@ -173,6 +175,8 @@ export function buildApp(): express.Express {
     app.use('/api/wallet', walletRouter);
     app.use('/api/social', socialRouter);
     app.use('/api/webhooks', webhookRouter);
+    // FPESA MarketSync's rent and payouts through this paybill, on their own ledger.
+    app.use('/api/gateway', gatewayRouter(() => estateGateway));
     app.use('/api/fairness', fairnessRouter);
     // Reached only by the operations console, and only with a token signed
     // using the shared JWT secret.

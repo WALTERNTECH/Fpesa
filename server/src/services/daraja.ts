@@ -899,3 +899,10 @@ export async function sendTestPrompt(phone: string, amount: number, callbackUrl:
     customerMessage: res.CustomerMessage ?? res.ResponseDescription ?? 'Request accepted.',
   };
 }
+
+/**
+ * The same authenticated plumbing, for the real-estate gateway
+ * (estate-daraja.ts). Shared rather than copied, so one token cache and one
+ * credential builder serve every call made with this shortcode.
+ */
+export const darajaInternals = { accessToken, post, timestamp, stkPassword, securityCredential, base };

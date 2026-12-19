@@ -463,13 +463,23 @@ export class EstateGateway {
     if (!receipt || !Number.isFinite(amount) || amount < 1) return;
     // Trading money (a deposit made by prompt also lands here): the trading side's own.
     if (ref && (await this.store.isTradingReference(ref))) return;
-    const { row, created } = await this.store.insert({
+    const fields: Partial<LedgerRow> = {
       direction: 'in', kind: 'paybill', status: 'relaying', amount, receipt,
       bill_ref: String(body.BillRefNumber ?? '').slice(0, 60), msisdn: String(body.MSISDN ?? '').slice(0, 80),
       payload: { target: 'confirm', body },
-    });
-    // Already counted under its prompt, or a repeat from Safaricom: nothing new.
-    if (!created && row.status !== 'relaying') return;
+    };
+    const { row, created } = await this.store.insert(fields);
+    if (!created) {
+      // Safaricom's own notice for a receipt someone is recovering by hand: the
+      // notice is the real thing, with the real account — it takes over.
+      if (row.status === 'verifying' || row.status === 'rejected') {
+        await this.store.update(row.id, { ...fields, note: 'Safaricom sent the notice', relay_attempts: 0, relay_error: null, relayed_at: null });
+        await this.relay(row.id);
+        return;
+      }
+      // Already counted under its prompt, or a repeat from Safaricom: nothing new.
+      if (row.status !== 'relaying') return;
+    }
     await this.relay(row.id);
   }
 
@@ -489,6 +499,16 @@ export class EstateGateway {
     if (await this.store.isTradingReceipt(receipt)) throw new EstateError('TRADING_RECEIPT', 'That receipt is a trading deposit on FPESA Markets, not rent', 409);
     if (await this.store.isTradingReference(cleanRef(account))) throw new EstateError('TRADING_REFERENCE', 'That account belongs to FPESA Markets trading', 409);
     if (!this.mpesa.status().payout) throw new EstateError('CHECK_OFF', 'Receipt checks need the payout initiator on FPESA Markets', 409);
+
+    // Is it a real unit? MarketSync answers in a second; a mistyped account would
+    // otherwise land the money in its Unmatched list.
+    const st = await this.store.settings();
+    if (body.strict !== false && st.enabled && st.validate_url) {
+      const answer = await this.post(st.validate_url, { BillRefNumber: account, TransAmount: String(body.amount ?? ''), TransID: receipt, Strict: true }, 6000).catch(() => null);
+      if (answer && typeof answer === 'object' && 'ResultCode' in answer && String((answer as { ResultCode: unknown }).ResultCode) !== '0') {
+        throw new EstateError('BAD_ACCOUNT', String((answer as { ResultDesc?: unknown }).ResultDesc ?? 'That account is not a unit in MarketSync'), 400);
+      }
+    }
 
     const existing = await this.store.byReceipt(receipt);
     if (existing && existing.status !== 'rejected') {

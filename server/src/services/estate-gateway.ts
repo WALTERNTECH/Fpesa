@@ -49,6 +49,8 @@ export type LedgerRow = {
   kind: 'paybill' | 'stk' | 'payout';
   status: LedgerStatus;
   amount: number;
+  /** Safaricom's charge on a payout: it leaves the paybill too */
+  charge?: number;
   receipt: string | null;
   checkout_request_id: string | null;
   idempotency_key: string | null;
@@ -118,6 +120,7 @@ export type PaybillBalance = {
 
 export type Totals = {
   received: number; relaying: number; paidOut: number; inFlight: number; available: number; unclaimed: number;
+  charges?: number;
 };
 
 export interface EstateStore {
@@ -137,7 +140,7 @@ export interface EstateStore {
   /** Throws EstateError FUNDS_SHORT when rent on hand does not cover it. */
   reservePayout(p: {
     key: string; amount: number; paybill: string; account: string; remarks: string;
-    resultUrl: string; timeoutUrl: string;
+    resultUrl: string; timeoutUrl: string; charge: number;
   }): Promise<{ row: LedgerRow; created: boolean }>;
   totals(): Promise<Totals>;
   dueRelays(limit: number): Promise<LedgerRow[]>;
@@ -173,6 +176,22 @@ export class EstateError extends Error {
 
 /** Thrown by an EstateMpesa when Safaricom may have acted (timeout, no answer). */
 export class MpesaUnclear extends Error {}
+
+/** One M-Pesa payout at most; larger sums are sent in parts by MarketSync. */
+export const MAX_PAYOUT = 250_000;
+
+/** "DebitPartyCharges": e.g. "Business Pay Bill Charge|KES|52.00" — the last figure is the charge. */
+function chargeFrom(r: Record<string, unknown>): number | null {
+  const c = r.ResultParameters as { ResultParameter?: unknown } | undefined;
+  const v = c?.ResultParameter;
+  const list = (Array.isArray(v) ? v : v ? [v] : []) as Array<{ Key?: string; Value?: unknown }>;
+  const raw = list.find((x) => x?.Key === 'DebitPartyCharges')?.Value;
+  if (raw === undefined || raw === null || raw === '') return null;
+  const nums = String(raw).match(/\d+(?:\.\d+)?/g);
+  if (!nums) return null;
+  const n = Number(nums[nums.length - 1]);
+  return Number.isFinite(n) && n >= 0 && n < 10_000 ? Math.round(n * 100) / 100 : null;
+}
 
 export type GatewayOptions = {
   /** The public address of the trading deployment, which Safaricom calls. */
@@ -534,6 +553,9 @@ export class EstateGateway {
     const paybill = toPhone ? 'MPESA' : String(body.paybill ?? '').trim();
     const account = toPhone ? phone : String(body.account ?? '').trim().slice(0, 13);
     const remarks = String(body.remarks ?? 'Payout').slice(0, 100);
+    // What Safaricom will charge on top, as MarketSync expects it: held back with the payout
+    const charge = Math.max(0, Math.round(Number(body.charge ?? 0)) || 0);
+    if (amount > MAX_PAYOUT) throw new EstateError('TOO_LARGE', 'One M-Pesa payout can be at most KES ' + MAX_PAYOUT.toLocaleString('en-KE') + '; send it in parts', 400);
     const resultUrl = await this.checkReturnUrl(body.resultUrl, 'resultUrl');
     const timeoutUrl = await this.checkReturnUrl(body.timeoutUrl, 'timeoutUrl');
     if (key.length < 8) throw new EstateError('BAD_KEY', 'Every payout needs its own key (8+ characters)');
@@ -543,7 +565,7 @@ export class EstateGateway {
       throw new EstateError('PAYOUTS_OFF', 'Payouts are not set up on FPESA Markets yet (initiator and security credential)', 409);
     }
 
-    const { row, created } = await this.store.reservePayout({ key, amount, paybill, account, remarks, resultUrl, timeoutUrl });
+    const { row, created } = await this.store.reservePayout({ key, amount, paybill, account, remarks, resultUrl, timeoutUrl, charge });
     if (!created) return this.replay(row);
 
     let res: Record<string, unknown>;
@@ -572,6 +594,19 @@ export class EstateGateway {
       originator_id: String(res.OriginatorConversationID ?? '') || null,
     });
     return res;
+  }
+
+  /**
+   * MarketSync lost the answer to a payout request (its function was cut off,
+   * say): what really happened to it, by its key. "missing" means it never
+   * reached the gateway, so nothing was sent.
+   */
+  async payoutStatus(body: Record<string, unknown>): Promise<{ status: LedgerStatus | 'missing'; note: string | null; receipt: string | null; conversationId: string | null; charge: number }> {
+    const key = String(body.key ?? '').trim();
+    if (key.length < 8) throw new EstateError('BAD_KEY', 'key is required');
+    const row = await this.store.byKey(key);
+    if (!row || row.direction !== 'out') return { status: 'missing', note: null, receipt: null, conversationId: null, charge: 0 };
+    return { status: row.status, note: row.note ?? null, receipt: row.receipt, conversationId: row.conversation_id ?? row.originator_id, charge: Number(row.charge ?? 0) };
   }
 
   /** The same key again (a retry of a request whose answer was lost). */
@@ -640,20 +675,16 @@ export class EstateGateway {
     const status: LedgerStatus = timedOut ? 'failed' : String(r.ResultCode) === '0' ? 'sent' : 'failed';
     // Safaricom repeats results; a payout that went stays gone.
     if (row.status !== 'sent') {
+      // Safaricom's own charge, where its result reports it (bank payouts do)
+      const charged = status === 'sent' ? chargeFrom(r) : null;
       await this.store.update(row.id, {
         status,
         note: timedOut ? 'Queue timed out at Safaricom' : String(r.ResultDesc ?? '').slice(0, 300),
         receipt: status === 'sent' ? (String(r.TransactionID ?? '') || null) : null,
+        ...(charged !== null ? { charge: charged } : {}),
       });
     }
     await this.store.update(row.id, { payload: { target: timedOut ? 'timeout' : 'result', body } });
-    // A bank payout short of money in the Working account, while the rent sits
-    // in Utility: move what it needs across, so MarketSync's retry goes through.
-    if (!timedOut && String(r.ResultCode) === '1' && row.paybill !== 'MPESA') {
-      const s = await this.store.settings();
-      const recent = s.topup?.forPayout === row.id && Date.now() - Date.parse(s.topup.at) < 30 * 60_000;
-      if (s.auto_topup && !recent) await this.moveToWorking(row.amount, row.id).catch((e) => console.error('[gateway] auto top-up:', e));
-    }
     await this.relay(row.id);
   }
 

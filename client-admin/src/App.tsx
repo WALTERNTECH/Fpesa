@@ -2623,7 +2623,7 @@ type EstateView = {
   marketsync: string | null;
   paybill: { registeredAt: string | null; result: string | null; confirmUrl: string; validateUrl: string };
   gatewayUrl: string;
-  totals: { received: number; relaying: number; paidOut: number; inFlight: number; available: number; unclaimed: number };
+  totals: { received: number; relaying: number; paidOut: number; inFlight: number; available: number; unclaimed: number; charges?: number };
   recent: Array<{ id: string; direction: 'in' | 'out'; kind: string; status: string; amount: number; receipt: string | null; account: string | null; note: string | null; createdAt: string }>;
 };
 
@@ -2639,7 +2639,6 @@ function EstatePanel(): JSX.Element {
   const [busy, setBusy] = useState<string | null>(null);
   const [newKey, setNewKey] = useState<string | null>(null);
   const [rc, setRc] = useState({ receipt: '', account: '' });
-  const [moveAmt, setMoveAmt] = useState('');
   const [nominated, setNominated] = useState('');
 
   const load = useCallback(async () => {
@@ -2682,6 +2681,7 @@ function EstatePanel(): JSX.Element {
         <Stat k="Rent received" v={'KSh ' + kes.format(t.received)} />
         <Stat k="Paid out" v={'KSh ' + kes.format(t.paidOut)} />
         <Stat k="In flight" v={'KSh ' + kes.format(t.inFlight)} />
+        <Stat k="Safaricom charges" v={'KSh ' + kes.format(t.charges ?? 0)} />
       </div>
       <div className="adjust" style={{ marginTop: 12 }}>
         <div className="row" style={{ alignItems: 'center' }}>
@@ -2704,30 +2704,10 @@ function EstatePanel(): JSX.Element {
         {d.balance?.status === 'failed' && <p className="preview bad">{d.balance.message}</p>}
         {d.balance?.status === 'ok' && <p className="note nomargin">Checked {ago(d.balance.at)} ago.</p>}
 
-        <h3 style={{ marginTop: 14 }}>Bank payouts: Utility → Working</h3>
-        <p className="note nomargin">
-          Rent lands in Utility; bank payouts are paid from Working. Move rent across here, or let the gateway
-          move exactly what a bank payout needs whenever one comes back short (MarketSync then retries it).
-          Only rent received and not yet paid out can be moved.
+        <p className="note nomargin" style={{ marginTop: 10 }}>
+          Rent stays in the Utility account. Bank payouts (BusinessPayBill) and M-Pesa payouts are both paid from
+          Utility, and each must leave room for Safaricom&apos;s charge, which MarketSync deducts from the payout.
         </p>
-        <div className="row" style={{ alignItems: 'flex-end' }}>
-          <label>Amount (KSh)<input inputMode="numeric" value={moveAmt} onChange={(e) => setMoveAmt(e.target.value.replace(/\D/g, '').slice(0, 9))} placeholder="e.g. 10" /></label>
-          <button className="btn sm" disabled={!!busy || !Number(moveAmt)} onClick={() => void act('move', async () => {
-            if (!window.confirm('Move KSh ' + kes.format(Number(moveAmt)) + ' from the Utility account to the Working account of this paybill?')) return;
-            const r = await call<{ status: string; message?: string }>('/admin/estate/move', { amount: Number(moveAmt) });
-            if (r.status === 'failed') setError(r.message ?? 'Safaricom refused'); else setNotice('Asked Safaricom to move it — the answer takes a few seconds.');
-            setTimeout(() => void load(), 6000);
-          })}>{busy === 'move' ? 'Asking…' : 'Move to Working'}</button>
-          <button className={'btn sm' + (d.autoTopup ? '' : ' ghost')} disabled={!!busy} onClick={() => void act('auto', async () => {
-            await call('/admin/estate/auto-topup', { on: !d.autoTopup });
-            setNotice(d.autoTopup ? 'Automatic moves switched off.' : 'Automatic moves switched on: a short bank payout now moves what it needs.');
-          })}>{d.autoTopup ? 'Automatic: on' : 'Automatic: off'}</button>
-        </div>
-        {d.topup && (
-          <p className={d.topup.status === 'failed' ? 'preview bad' : 'preview'}>
-            Last move KSh {kes.format(d.topup.amount)} ({ago(d.topup.at)} ago): {d.topup.status === 'asked' ? 'waiting for Safaricom…' : d.topup.message ?? d.topup.status}
-          </p>
-        )}
       </div>
 
       {t.unclaimed > 0 && <p className="preview bad">KSh {kes.format(t.unclaimed)} came into the paybill with an account that is neither a trading reference nor MarketSync rent. It is listed below.</p>}

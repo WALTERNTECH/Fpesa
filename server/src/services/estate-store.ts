@@ -11,7 +11,7 @@ const NUM = (v: unknown): number => Math.round(Number(v ?? 0) * 100) / 100;
 
 function row(r: Record<string, unknown> | null): LedgerRow | null {
   if (!r) return null;
-  return { ...(r as unknown as LedgerRow), amount: NUM(r.amount) };
+  return { ...(r as unknown as LedgerRow), amount: NUM(r.amount), charge: NUM(r.charge) };
 }
 
 function fail(what: string, error: { message?: string } | null): never {
@@ -105,7 +105,7 @@ export const estateStore: EstateStore = {
   async reservePayout(p) {
     const { data, error } = await db.rpc('fpesa_estate_reserve_payout', {
       p_key: p.key, p_amount: p.amount, p_paybill: p.paybill, p_account: p.account,
-      p_remarks: p.remarks, p_result_url: p.resultUrl, p_timeout_url: p.timeoutUrl,
+      p_remarks: p.remarks, p_result_url: p.resultUrl, p_timeout_url: p.timeoutUrl, p_charge: p.charge ?? 0,
     });
     if (error) {
       if (/ESTATE_FUNDS_SHORT/.test(error.message)) {
@@ -124,7 +124,7 @@ export const estateStore: EstateStore = {
     const t = (data ?? {}) as Record<string, unknown>;
     return {
       received: NUM(t.received), relaying: NUM(t.relaying), paidOut: NUM(t.paidOut),
-      inFlight: NUM(t.inFlight), available: NUM(t.available), unclaimed: NUM(t.unclaimed),
+      inFlight: NUM(t.inFlight), available: NUM(t.available), unclaimed: NUM(t.unclaimed), charges: NUM(t.charges),
     };
   },
 

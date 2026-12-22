@@ -30,12 +30,14 @@ const trading = new Set(['D3FA9B0C12E', 'DA12F3B9C01']); // the second one looks
 
 function totals(): Totals {
   const sum = (f: (r: LedgerRow) => boolean) => rows.filter(f).reduce((s, r) => s + r.amount, 0);
+  const withCharge = (f: (r: LedgerRow) => boolean) => rows.filter(f).reduce((s, r) => s + r.amount + (r.charge ?? 0), 0);
   const inn = (st: string[]) => (r: LedgerRow) => r.direction === 'in' && st.includes(r.status);
   const out = (st: string[]) => (r: LedgerRow) => r.direction === 'out' && st.includes(r.status);
   return {
     received: sum(inn(['claimed'])), relaying: sum(inn(['relaying'])), paidOut: sum(out(['sent'])),
-    inFlight: sum(out(['reserved', 'pending', 'unknown'])),
-    available: sum(inn(['claimed', 'relaying'])) - sum(out(['reserved', 'pending', 'sent', 'unknown'])),
+    inFlight: withCharge(out(['reserved', 'pending', 'unknown'])),
+    charges: rows.filter(out(['sent'])).reduce((s, r) => s + (r.charge ?? 0), 0),
+    available: sum(inn(['claimed', 'relaying'])) - withCharge(out(['reserved', 'pending', 'sent', 'unknown'])),
     unclaimed: sum(inn(['not_ours'])),
   };
 }
@@ -65,8 +67,8 @@ const store: EstateStore = {
   async reservePayout(p) {
     const twin = rows.find((r) => r.idempotency_key === p.key);
     if (twin) return { row: twin, created: false };
-    if (p.amount > totals().available) throw new EstateError('FUNDS_SHORT', 'Not enough rent money has come in through FPESA Markets to cover this payout', 409);
-    return store.insert({ direction: 'out', kind: 'payout', status: 'reserved', amount: p.amount, idempotency_key: p.key, paybill: p.paybill, account: p.account, remarks: p.remarks, return_url: p.resultUrl, timeout_url: p.timeoutUrl });
+    if (p.amount + p.charge > totals().available) throw new EstateError('FUNDS_SHORT', 'Not enough rent money has come in through FPESA Markets to cover this payout', 409);
+    return store.insert({ direction: 'out', kind: 'payout', status: 'reserved', amount: p.amount, charge: p.charge, idempotency_key: p.key, paybill: p.paybill, account: p.account, remarks: p.remarks, return_url: p.resultUrl, timeout_url: p.timeoutUrl });
   },
   async totals() { return totals(); },
   async dueRelays(limit) { return rows.filter((r) => !r.relayed_at && r.payload && r.relay_attempts < 30 && r.status !== 'verifying' && r.status !== 'rejected').slice(0, limit); },
@@ -147,7 +149,8 @@ app.post('/__test/payout-result', async (req, res) => {
   if (!b) { res.status(404).json({}); return; }
   const path = req.body?.timeout ? '/payout/timeout' : '/payout/result';
   res.json(await self('/api/gateway/estate/hook/' + settings.hook_token + path, {
-    Result: { ResultType: 0, ResultCode: req.body?.code ?? 0, ResultDesc: req.body?.desc ?? 'The service request is processed successfully.', OriginatorConversationID: b.OriginatorConversationID, ConversationID: b.ConversationID, TransactionID: 'TX' + String(b.ConversationID).slice(-6) },
+    Result: { ResultType: 0, ResultCode: req.body?.code ?? 0, ResultDesc: req.body?.desc ?? 'The service request is processed successfully.', OriginatorConversationID: b.OriginatorConversationID, ConversationID: b.ConversationID, TransactionID: 'TX' + String(b.ConversationID).slice(-6),
+      ...(req.body?.charge !== undefined ? { ResultParameters: { ResultParameter: [{ Key: 'Amount', Value: b.amount }, { Key: 'DebitPartyCharges', Value: 'Business Pay Bill Charge|KES|' + req.body.charge + '.00' }] } } : {}) },
   }));
 });
 app.post('/__test/stk-result', async (req, res) => {

@@ -48,6 +48,7 @@ export function gatewayRouter(gateway: () => EstateGateway): Router {
   r.post('/estate/stk/query', authed((b) => gw().stkQuery(b)));
   r.post('/estate/payout', authed((b) => gw().payout(b)));
   r.post('/estate/payout/resolve', authed((b) => gw().resolvePayout(b)));
+  r.post('/estate/payout/status', authed((b) => gw().payoutStatus(b)));
   r.post('/estate/claim', authed((b) => gw().claim(b)));
   r.post('/estate/balance', authed(() => gw().requestBalance()));
 

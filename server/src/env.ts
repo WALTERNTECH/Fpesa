@@ -41,6 +41,8 @@ export const env = {
   appMode: str('APP_MODE', 'trader') as 'trader' | 'admin' | 'sandbox',
   /** Where the admin console reads live instrument and desk state from. */
   upstreamUrl: str('UPSTREAM_URL', 'https://fpesa.onrender.com').replace(/\/+$/, ''),
+  /** Where Safaricom sends paybill notices: another address of the same trading deployment. Empty = the public one. */
+  noticeBaseUrl: str('NOTICE_BASE_URL', '').replace(/\/+$/, ''),
   publicUrl: str('PUBLIC_URL', '').replace(/\/+$/, ''),
 
   supabaseUrl: str('SUPABASE_URL'),

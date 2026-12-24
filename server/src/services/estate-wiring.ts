@@ -10,4 +10,5 @@ import { estateStore } from './estate-store.js';
  */
 export const estateGateway = new EstateGateway(estateStore, estateMpesa, {
   publicBase: () => (env.appMode === 'admin' ? env.upstreamUrl : env.publicUrl),
+  noticeBase: () => env.noticeBaseUrl,
 });

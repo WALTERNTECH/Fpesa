@@ -107,10 +107,12 @@ export function gatewayRouter(gateway: () => EstateGateway): Router {
     await gw().onReceiptAnswer(body(req), true).catch((e) => console.error('[gateway] receipt timeout:', e));
     res.json(ack);
   });
-  r.post('/paybill/:token/validate', token, async (req, res) => {
+  // Two spellings of the same two addresses: /paybill is the first one registered
+  // with Safaricom, /in the neutral one that replaced it. Both stay open.
+  r.post(['/paybill/:token/validate', '/in/:token/validate'], token, async (req, res) => {
     res.json(await gw().onPaybillValidate(body(req)));
   });
-  r.post('/paybill/:token/confirm', token, async (req, res) => {
+  r.post(['/paybill/:token/confirm', '/in/:token/confirm'], token, async (req, res) => {
     // Kept in the ledger before anything else, so a payment is never lost
     // even if MarketSync is down; the sweep keeps offering it.
     await gw().onPaybillConfirm(body(req)).catch((e) => console.error('[gateway] paybill confirm:', e));

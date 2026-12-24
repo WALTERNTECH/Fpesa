@@ -122,7 +122,7 @@ const pullQueue: Array<Record<string, unknown>> = [];
 let marketsyncDown = false;
 const relayFetch: typeof fetch = (url, init) => marketsyncDown ? Promise.reject(new Error('connect ECONNREFUSED')) : fetch(url, init);
 
-const gateway = new EstateGateway(store, mpesa, { publicBase: () => BASE, allowInsecureUrls: true, fetchImpl: relayFetch, relayTimeoutMs: 15_000 });
+const gateway = new EstateGateway(store, mpesa, { publicBase: () => BASE, noticeBase: () => BASE, allowInsecureUrls: true, fetchImpl: relayFetch, relayTimeoutMs: 15_000 });
 
 // ------------------------------------------- Working -> Utility, in memory
 let topupOn = true;

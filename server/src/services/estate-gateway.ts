@@ -92,6 +92,8 @@ export type GatewaySettings = {
 
 /** How far back Pull may look: Safaricom keeps 48 hours, less an hour's margin. */
 const PULL_WINDOW = 47 * 3600_000;
+/** How often an unaccepted Pull registration is tried again. */
+const PULL_RETRY = 15 * 60_000;
 
 export type PullState = {
   registeredAt?: string | null;
@@ -188,6 +190,8 @@ function chargeFrom(r: Record<string, unknown>): number | null {
 export type GatewayOptions = {
   /** The public address of the trading deployment, which Safaricom calls. */
   publicBase: () => string;
+  /** Where paybill notices go, when it is not publicBase: the same deployment under a neutral name. */
+  noticeBase?: () => string;
   /** Relays to MarketSync. Defaults to global fetch. */
   fetchImpl?: typeof fetch;
   /** Only for the local test: lets http://localhost addresses through. */
@@ -233,7 +237,8 @@ export class EstateGateway {
     // No "mpesa" or "safaricom" in any of these: Safaricom refuses to
     // register addresses that contain them.
     const estate = base + '/api/gateway/estate/hook/' + s.hook_token;
-    const paybill = base + '/api/gateway/paybill/' + s.hook_token;
+    const neutral = (this.opts.noticeBase?.() ?? '').replace(/\/+$/, '');
+    const paybill = neutral ? neutral + '/api/gateway/in/' + s.hook_token : base + '/api/gateway/paybill/' + s.hook_token;
     return {
       stk: estate + '/stk',
       result: estate + '/payout/result',
@@ -387,7 +392,12 @@ export class EstateGateway {
   async pullOnce(): Promise<{ tried: number; found: number; skipped?: Record<string, number> }> {
     const s = await this.store.settings();
     const p = s.pull;
-    if (!p?.registeredAt) return { tried: 0, found: 0 };
+    if (!p?.registeredAt) {
+      // Safaricom adds Pull to an app by hand. Keep asking, so it starts by itself the day they do.
+      if (!p?.nominated || Date.now() - (Date.parse(p.lastAt ?? '') || 0) < PULL_RETRY) return { tried: 0, found: 0 };
+      if (!(await this.registerPull(p.nominated)).registeredAt) return { tried: 0, found: 0 };
+      return this.pullOnce();
+    }
     const now = Date.now();
     // Overlap by 3 minutes so a payment on the edge is never missed (duplicates are ignored)
     const from = Math.max(Date.parse(p.cursor ?? '') - 180_000 || now - 3600_000, now - PULL_WINDOW);
@@ -947,6 +957,10 @@ export class EstateGateway {
     if (!(await this.baseAnswers())) {
       throw new EstateError('BASE_UNREACHABLE', 'The trading site address ' + this.opts.publicBase() + ' does not answer, so nothing was registered. Check UPSTREAM_URL on the console deployment.', 409);
     }
+    // The exact address Safaricom will call must take a notice before it is handed over.
+    if (!(await this.noticeAnswers(h.validate))) {
+      throw new EstateError('NOTICE_UNREACHABLE', 'The notice address does not answer, so nothing was registered: ' + h.validate, 409);
+    }
     let result: { ok: boolean; already: boolean; message: string; raw?: string };
     try {
       result = await this.mpesa.registerC2B({ confirmUrl: h.confirm, validateUrl: h.validate });
@@ -964,6 +978,20 @@ export class EstateGateway {
       ...(result.ok ? { c2b_registered_at: new Date().toISOString() } : {}),
     });
     return { ok: result.ok, message, confirmUrl: h.confirm, validateUrl: h.validate };
+  }
+
+  /** Asked the way Safaricom asks: a validation post, which records nothing. */
+  private async noticeAnswers(url: string): Promise<boolean> {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 8000);
+    try {
+      const res = await this.fetchImpl(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}', signal: ctrl.signal, redirect: 'manual' });
+      return res.status === 200 && (await res.json() as { ResultCode?: unknown }).ResultCode !== undefined;
+    } catch {
+      return false;
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   /** Does the address Safaricom and MarketSync are given actually answer? */

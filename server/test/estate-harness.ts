@@ -16,6 +16,7 @@ import {
   type EstateMpesa, type EstateStore, type GatewaySettings, type LedgerRow, type Totals,
 } from '../src/services/estate-gateway.js';
 import { gatewayRouter } from '../src/routes/gateway.routes.js';
+import { UtilityTopup, type TopupRow, type TopupStore } from '../src/services/utility-topup.js';
 
 const PORT = Number(process.env.PORT ?? 5391);
 const BASE = 'http://localhost:' + PORT;
@@ -76,8 +77,8 @@ const store: EstateStore = {
 };
 
 // ------------------------------------------------------- stand-in Safaricom
-const mode = { collect: true, payout: true, b2b: 'ok' as 'ok' | 'refuse' | 'hang' | 'zero' };
-const sent: { stk: Record<string, unknown>[]; b2b: Record<string, unknown>[]; tx: Record<string, unknown>[] } = { stk: [], b2b: [], tx: [] };
+const mode = { collect: true, payout: true, b2b: 'ok' as 'ok' | 'refuse' | 'hang' | 'zero', move: 'refuse' as 'ok' | 'refuse' };
+const sent: Record<'stk' | 'b2b' | 'tx' | 'moves', Record<string, unknown>[]> = { stk: [], b2b: [], tx: [], moves: [] };
 let n = 0;
 // Unique per start, as Safaricom's are: a restarted stand-in must not reuse ids a test schema already holds
 const boot = Date.now().toString(36).slice(-5).toUpperCase();
@@ -107,11 +108,6 @@ const mpesa: EstateMpesa = {
   async registerC2B() { return { ok: true, already: false, message: 'registered', raw: '{"ResponseCode":"0","ResponseDescription":"Success"}' }; },
   async pullRegister() { return { ResponseRefID: 'PULL1', ResponseStatus: '1000', ShortCode: '4416792', ResponseDescription: 'ShortCode registered successfully' }; },
   async pullQuery() { return { ResponseRefID: 'Q' + ++n, ResponseCode: '1000', ResponseMessage: 'Success', Response: [pullQueue.splice(0)] }; },
-  async moveToWorking(p) {
-    const c = 'AG_MV_' + boot + '_' + ++n;
-    sent.b2b.push({ ...p, channel: 'move', ConversationID: c, OriginatorConversationID: 'OC_MV_' + boot + '_' + n });
-    return { ResponseCode: '0', ConversationID: c, OriginatorConversationID: 'OC_MV_' + boot + '_' + n };
-  },
   async balance() { return { ResponseCode: '0', ConversationID: 'AG_BAL_' + boot + '_' + ++n, OriginatorConversationID: 'OC_BAL_' + boot + '_' + n }; },
   async transactionStatus(p) {
     const c = 'AG_TX_' + boot + '_' + ++n;
@@ -126,6 +122,45 @@ let marketsyncDown = false;
 const relayFetch: typeof fetch = (url, init) => marketsyncDown ? Promise.reject(new Error('connect ECONNREFUSED')) : fetch(url, init);
 
 const gateway = new EstateGateway(store, mpesa, { publicBase: () => BASE, allowInsecureUrls: true, fetchImpl: relayFetch, relayTimeoutMs: 15_000 });
+
+// ------------------------------------------- Working -> Utility, in memory
+let topupOn = true;
+const topups: TopupRow[] = [];
+export const topupStore: TopupStore = {
+  async on() { return topupOn; },
+  async setOn(on) { topupOn = on; },
+  async start(p) {
+    if (topups.some((r) => r.kind === p.kind && r.ref === p.ref)) return null;
+    const row: TopupRow = { id: randomUUID(), ...p, status: 'asked', conversation_id: null, originator_id: null, note: null, created_at: now(), updated_at: now() };
+    topups.push(row);
+    return { ...row };
+  },
+  async find(kind, ref) { return topups.find((r) => r.kind === kind && r.ref === ref) ?? null; },
+  async byConversation(ids) { return topups.find((r) => ids.includes(r.conversation_id ?? '-') || ids.includes(r.originator_id ?? '-')) ?? null; },
+  async patch(id, p) { const r = topups.find((x) => x.id === id); if (r) Object.assign(r, p, { updated_at: now() }); },
+  async advance(id, from, to, note) {
+    const r = topups.find((x) => x.id === id);
+    if (!r || r.status !== from) return false;
+    Object.assign(r, { status: to, updated_at: now(), ...(note ? { note } : {}) });
+    return true;
+  },
+  async open() { return topups.filter((r) => ['asked', 'moved', 'sending'].includes(r.status)).map((r) => ({ ...r })); },
+  async recent(limit) { return topups.slice(-limit).reverse(); },
+};
+const topup = new UtilityTopup(
+  topupStore,
+  async ({ amount }) => {
+    if (mode.move === 'refuse') return { ResponseCode: '1', ResponseDescription: 'The initiator is not allowed to initiate this request' };
+    const c = 'AG_MV_' + boot + '_' + ++n;
+    sent.moves.push({ amount, ConversationID: c, OriginatorConversationID: 'OC_MV_' + boot + '_' + n });
+    return { ResponseCode: '0', ConversationID: c, OriginatorConversationID: 'OC_MV_' + boot + '_' + n };
+  },
+  {
+    estate: { resend: (id) => gateway.resendPhonePayout(id), giveUp: (_id, result) => gateway.applyRefusal(result) },
+    trader: { resend: async () => undefined, giveUp: async () => undefined },
+  }
+);
+gateway.useTopup(topup);
 
 // ---------------------------------------------------------------- the app
 const app = express();
@@ -180,9 +215,13 @@ app.post('/__test/receipt-result', async (req, res) => {
 app.post('/__test/pull-register', async (_req, res) => res.json(await gateway.registerPull('0712345678')));
 app.post('/__test/pull-add', (req, res) => { pullQueue.push(req.body); res.json({ queued: pullQueue.length }); });
 app.post('/__test/pull-run', async (_req, res) => res.json(await gateway.pullOnce()));
-app.post('/__test/auto-topup', async (req, res) => { await gateway.setAutoTopup(req.body?.on === true); res.json({ ok: true }); });
+app.post('/__test/topup-sweep', async (req, res) => {
+  // { age }: pretend everything open last moved this many ms ago
+  if (req.body?.age) for (const t of topups) t.updated_at = new Date(Date.now() - Number(req.body.age)).toISOString();
+  res.json(await topup.sweep());
+});
 app.post('/__test/move-result', async (req, res) => {
-  const m = [...sent.b2b].reverse().find((x) => x.channel === 'move');
+  const m = sent.moves[sent.moves.length - 1];
   if (!m) { res.status(404).json({}); return; }
   res.json(await self('/api/gateway/estate/hook/' + settings.hook_token + '/move/result', {
     Result: { ResultType: 0, ResultCode: req.body?.code ?? 0, ResultDesc: req.body?.code ? 'Refused' : 'The service request is processed successfully.', OriginatorConversationID: m.OriginatorConversationID, ConversationID: m.ConversationID },
@@ -197,6 +236,6 @@ app.post('/__test/balance-result', async (req, res) => {
   }));
 });
 app.post('/__test/retry', async (_req, res) => res.json(await gateway.retryRelays(40, true)));
-app.get('/__test/state', async (_req, res) => res.json({ totals: totals(), rows, sent, settings: { ...settings, key_hash: settings.key_hash ? 'set' : null } }));
+app.get('/__test/state', async (_req, res) => res.json({ totals: totals(), rows, sent, topups, settings: { ...settings, key_hash: settings.key_hash ? 'set' : null } }));
 
 app.listen(PORT, () => console.log('estate gateway harness on ' + BASE));

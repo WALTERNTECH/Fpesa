@@ -18,6 +18,7 @@ import {
 import { paymentConfig } from './payment-config.js';
 import { solvency } from './solvency.js';
 import { sendWithdrawalPaid } from './mailer.js';
+import { utilityTopup } from './utility-topup-wiring.js';
 
 export type TxRow = {
   id: string;
@@ -667,7 +668,71 @@ export async function handleProviderCallback(payload: {
     }
   }
 
+  // A withdrawal refused only because the paybill's Utility account is short:
+  // the money is moved back from Working and the payout sent once more. The
+  // trader's balance stays reserved meanwhile, and is handed back if the move
+  // does not work. The row is read again so a payout an operator has already
+  // settled is left alone.
+  if (payload.kind === 'WITHDRAWAL' && status === 'FAILED' && resultCode === '1' && paymentConfig.get().provider === 'daraja') {
+    const row = await pendingWithdrawal(ref);
+    const taken = row !== null && (await utilityTopup.take('trader', ref, Number(row.amount), { resultCode, resultDesc }).catch((err) => {
+      console.error('[wallet] top-up for ' + ref + ' failed:', err);
+      return false;
+    }));
+    if (taken) return;
+  }
+
   await finaliseTransaction(ref, status, receipt, resultCode, resultDesc, payload.providerId);
+}
+
+async function pendingWithdrawal(ref: string): Promise<TxRow | null> {
+  const { data } = await db.from('transactions').select('*').eq('reference', ref).eq('kind', 'WITHDRAWAL').eq('status', 'PENDING').maybeSingle();
+  return (data as TxRow | null) ?? null;
+}
+
+/**
+ * Sends a withdrawal again after Utility was topped up. The first attempt is
+ * known to have failed, so this is the only one in flight.
+ */
+export async function resendWithdrawal(ref: string): Promise<void> {
+  const row = await pendingWithdrawal(ref);
+  if (!row) return; // settled by an operator meanwhile
+  // A new id, stored before the request leaves: only its result counts now, and
+  // a repeat of the first refusal no longer matches.
+  const payoutId = newPayoutId(ref);
+  const { data: claimed, error } = await db
+    .from('transactions')
+    .update({ provider_txn_id: payoutId, updated_at: new Date().toISOString() })
+    .eq('id', row.id)
+    .eq('status', 'PENDING')
+    .select('id');
+  if (error || !(claimed ?? []).length) throw new Error('could not record the new payout id for ' + ref);
+  try {
+    await initiateB2CPayout({
+      phone: row.phone,
+      amount: Number(row.amount),
+      reference: ref,
+      description: 'Fpesa withdrawal',
+      callbackUrl: callbackUrl(),
+      name: 'withdrawal',
+      payoutId,
+    });
+  } catch (err) {
+    const reason = err instanceof PaymentError && err.detail ? err.detail.slice(0, 500) : String((err as Error).message).slice(0, 400);
+    if (err instanceof PaymentError && err.code === 'PAYOUT_INDETERMINATE') {
+      // Same rule as the first send: nobody knows, so nobody refunds.
+      await db.from('transactions').update({ result_desc: reason, updated_at: new Date().toISOString() }).eq('id', row.id);
+      console.error('[wallet] payout ' + ref + ' (second send) is INDETERMINATE and is NOT being refunded. ' + reason);
+      return;
+    }
+    await finaliseTransaction(ref, 'FAILED', null, null, reason);
+  }
+}
+
+/** The top-up did not work: the first refusal stands and the balance goes back. */
+export async function refuseWithdrawal(ref: string, result: unknown): Promise<void> {
+  const r = (result ?? {}) as { resultCode?: string | null; resultDesc?: string | null };
+  await finaliseTransaction(ref, 'FAILED', null, r.resultCode ?? null, r.resultDesc ?? null);
 }
 
 /**

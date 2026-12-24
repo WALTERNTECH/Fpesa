@@ -25,6 +25,26 @@ function unclear(err: unknown): boolean {
   return /-> 5\d\d /.test(err.detail ?? '');
 }
 
+/** The paybill's one internal transfer the API has: Working -> Utility. */
+export async function moveToUtility(p: { amount: number; resultUrl: string; timeoutUrl: string }): Promise<Record<string, unknown>> {
+  const c = paymentConfig.get();
+  await accessToken();
+  return post<Record<string, unknown>>('/mpesa/b2b/v1/paymentrequest', {
+    Initiator: c.initiatorName,
+    SecurityCredential: securityCredential(),
+    CommandID: 'BusinessTransferFromMMFToUtility',
+    SenderIdentifierType: '4',
+    RecieverIdentifierType: '4',
+    Amount: Math.round(p.amount),
+    PartyA: c.shortcode,
+    PartyB: c.shortcode,
+    AccountReference: 'PAYOUTS',
+    Remarks: 'Working to Utility for payouts',
+    QueueTimeOutURL: p.timeoutUrl,
+    ResultURL: p.resultUrl,
+  });
+}
+
 export const estateMpesa: EstateMpesa = {
   status() {
     const c = paymentConfig.get();
@@ -143,25 +163,6 @@ export const estateMpesa: EstateMpesa = {
     const c = paymentConfig.get();
     return post<Record<string, unknown>>('/pulltransactions/v1/query', {
       ShortCode: c.shortcode, StartDate: p.start, EndDate: p.end, OffSetValue: String(p.offset),
-    });
-  },
-
-  async moveToWorking(p) {
-    const c = paymentConfig.get();
-    await accessToken();
-    return post<Record<string, unknown>>('/mpesa/b2b/v1/paymentrequest', {
-      Initiator: c.initiatorName,
-      SecurityCredential: securityCredential(),
-      CommandID: 'BusinessTransferFromUtilityToMMF',
-      SenderIdentifierType: '4',
-      RecieverIdentifierType: '4',
-      Amount: Math.round(p.amount),
-      PartyA: c.shortcode,
-      PartyB: c.shortcode,
-      AccountReference: 'PAYOUTS',
-      Remarks: 'Utility to Working for payouts',
-      QueueTimeOutURL: p.timeoutUrl,
-      ResultURL: p.resultUrl,
     });
   },
 

@@ -1,4 +1,5 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
+import type { UtilityTopup } from './utility-topup.js';
 
 /**
  * The real-estate gateway: FPESA MarketSync's money through this paybill.
@@ -85,9 +86,6 @@ export type GatewaySettings = {
   c2b_result: string | null;
   /** The paybill's own accounts as Safaricom last reported them */
   balance?: PaybillBalance | null;
-  /** Move what a short bank payout needs from Utility to Working, by itself */
-  auto_topup?: boolean;
-  topup?: Topup | null;
   /** Safaricom's Pull Transactions API: the backup for paybill notices that never arrive */
   pull?: PullState | null;
 };
@@ -99,15 +97,6 @@ export type PullState = {
   lastAt?: string | null;
   lastResult?: string | null;
   found?: number;
-};
-
-export type Topup = {
-  status: 'asked' | 'ok' | 'failed';
-  at: string;
-  amount: number;
-  conv?: string | null;
-  forPayout?: string | null;
-  message?: string;
 };
 
 export type PaybillBalance = {
@@ -160,8 +149,6 @@ export interface EstateMpesa {
   /** Pull Transactions: registered once, then asked for the paybill's payments in a time window. */
   pullRegister(p: { nominatedNumber: string; callbackUrl: string }): Promise<Record<string, unknown>>;
   pullQuery(p: { start: string; end: string; offset: number }): Promise<Record<string, unknown>>;
-  /** Moves money inside the paybill from the Utility account to the Working account. */
-  moveToWorking(p: { amount: number; resultUrl: string; timeoutUrl: string }): Promise<Record<string, unknown>>;
   /** Asks Safaricom for the paybill's account balances; the answer comes to resultUrl. */
   balance(p: { resultUrl: string; timeoutUrl: string }): Promise<Record<string, unknown>>;
   /** Asks Safaricom about one receipt; the answer comes to resultUrl. */
@@ -210,6 +197,8 @@ const cleanRef = (s: unknown): string => String(s ?? '').toUpperCase().replace(/
 
 export class EstateGateway {
   private fetchImpl: typeof fetch;
+  /** Moves money back to Utility when a phone payout is short (utility-topup.ts) */
+  private topup: UtilityTopup | null = null;
 
   constructor(
     private store: EstateStore,
@@ -217,6 +206,19 @@ export class EstateGateway {
     private opts: GatewayOptions
   ) {
     this.fetchImpl = opts.fetchImpl ?? fetch;
+  }
+
+  useTopup(t: UtilityTopup): void {
+    this.topup = t;
+  }
+
+  /** Console: the automatic Working -> Utility top-up, on or off. */
+  async setUtilityTopup(on: boolean): Promise<void> {
+    await this.topup?.setOn(on);
+  }
+
+  async onMoveAnswer(body: Record<string, unknown>, timedOut: boolean): Promise<void> {
+    await this.topup?.onMoveAnswer(body, timedOut);
   }
 
   // ------------------------------------------------------------ addresses
@@ -343,45 +345,6 @@ export class EstateGateway {
     return next;
   }
 
-  /**
-   * Utility → Working inside the paybill, for bank payouts. Never more than
-   * rent received and not yet paid out, so trading money is never moved for
-   * it. Asked by the console, or by itself when a bank payout came back short.
-   */
-  async moveToWorking(amountIn: unknown, forPayout: string | null = null): Promise<Topup> {
-    const amount = Math.round(Number(amountIn));
-    if (!Number.isFinite(amount) || amount < 1) throw new EstateError('BAD_AMOUNT', 'Enter an amount of at least KES 1');
-    const t = await this.store.totals();
-    const rentHeld = Math.max(0, t.received + t.relaying - t.paidOut);
-    if (amount > rentHeld) throw new EstateError('TOO_MUCH', 'Only rent received and not yet paid out can be moved (KES ' + rentHeld + ')', 409);
-    if (!this.mpesa.status().payout) throw new EstateError('PAYOUTS_OFF', 'The payout initiator is not set up on FPESA Markets', 409);
-    const h = await this.hookUrls();
-    let next: Topup;
-    try {
-      const res = await this.mpesa.moveToWorking({ amount, resultUrl: h.moveResult, timeoutUrl: h.moveTimeout });
-      next = String(res.ResponseCode ?? '0') === '0'
-        ? { status: 'asked', at: new Date().toISOString(), amount, forPayout, conv: String(res.ConversationID ?? res.OriginatorConversationID ?? '') || null }
-        : { status: 'failed', at: new Date().toISOString(), amount, forPayout, message: String(res.ResponseDescription ?? 'Safaricom refused').slice(0, 250) };
-    } catch (err) {
-      next = { status: 'failed', at: new Date().toISOString(), amount, forPayout, message: this.asRefusal(err).message.slice(0, 250) };
-    }
-    await this.store.saveSettings({ topup: next });
-    return next;
-  }
-
-  async onMoveAnswer(body: Record<string, unknown>, timedOut: boolean): Promise<void> {
-    const r = body?.Result as Record<string, unknown> | undefined;
-    if (!r) return;
-    const s = await this.store.settings();
-    const t = s.topup;
-    if (!t) return;
-    const ids = [r.OriginatorConversationID, r.ConversationID].map((v) => String(v ?? ''));
-    if (t.conv && !ids.includes(t.conv)) return;
-    const ok = !timedOut && String(r.ResultCode) === '0';
-    await this.store.saveSettings({ topup: { ...t, status: ok ? 'ok' : 'failed', at: new Date().toISOString(),
-      message: ok ? 'Moved to the Working account' : (timedOut ? 'Safaricom timed out' : 'Safaricom: ' + String(r.ResultDesc ?? 'refused')).slice(0, 250) } });
-  }
-
   // ------------------------------------------------ pulling missed payments
   /**
    * Safaricom does not always send paybill notices. The Pull Transactions API
@@ -456,9 +419,6 @@ export class EstateGateway {
     return { tried, found };
   }
 
-  async setAutoTopup(on: boolean): Promise<void> {
-    await this.store.saveSettings({ auto_topup: on });
-  }
 
   async onBalanceAnswer(body: Record<string, unknown>, timedOut: boolean): Promise<void> {
     const r = body?.Result as Record<string, unknown> | undefined;
@@ -672,6 +632,60 @@ export class EstateGateway {
     if (!r) return;
     const row = await this.store.byConversation([r.OriginatorConversationID, r.ConversationID].map((v) => String(v ?? '')).filter(Boolean));
     if (!row || row.direction !== 'out') return;
+    // A phone payout sent again has a new id of ours; the first try's result, repeated, is old news.
+    const ours = String(r.OriginatorConversationID ?? '');
+    if (row.paybill === 'MPESA' && ours && row.originator_id && ours !== row.originator_id) return;
+    // Refused only because Utility is short: move the money there and send it again.
+    if (!timedOut && String(r.ResultCode) === '1' && row.paybill === 'MPESA' && row.status === 'pending' && this.topup) {
+      const taken = await this.topup.take('estate', row.id, row.amount, body).catch((e) => {
+        console.error('[gateway] top-up failed:', e);
+        return false;
+      });
+      if (taken) return;
+    }
+    await this.applyPayoutAnswer(row, r, body, timedOut);
+  }
+
+  /** The top-up did not work: the refusal stands. */
+  async applyRefusal(result: unknown): Promise<void> {
+    const body = (result ?? {}) as Record<string, unknown>;
+    const r = body.Result as Record<string, unknown> | undefined;
+    const row = r ? await this.store.byConversation([r.OriginatorConversationID, r.ConversationID].map((v) => String(v ?? '')).filter(Boolean)) : null;
+    if (r && row && row.status === 'pending') await this.applyPayoutAnswer(row, r, body, false);
+  }
+
+  /** Utility has been topped up: the same payout once more, on the same ledger row. */
+  async resendPhonePayout(id: string): Promise<void> {
+    const row = await this.store.byId(id);
+    if (!row || row.status !== 'pending' || row.paybill !== 'MPESA' || !row.account) return;
+    // "Not known" before it leaves: if this is cut off, a person checks and nobody pays twice.
+    await this.store.update(row.id, { status: 'unknown', note: 'Sending again after topping up Utility' });
+    const h = await this.hookUrls();
+    const key = row.idempotency_key ?? row.id;
+    try {
+      const res = await this.mpesa.b2c({
+        amount: row.amount, phone: row.account, remarks: row.remarks ?? 'Payout', resultUrl: h.result,
+        reference: 'E' + createHash('sha256').update(key + ':again').digest('hex').slice(0, 10).toUpperCase(),
+      });
+      if (String(res.ResponseCode ?? '') !== '0') throw new EstateError('REFUSED', String(res.ResponseDescription ?? 'Safaricom refused the payout'));
+      // conversation_id stays the first one: it is the id MarketSync knows this payout by.
+      await this.store.update(row.id, { status: 'pending', originator_id: String(res.OriginatorConversationID ?? '') || null, note: 'Sent again after topping up Utility' });
+    } catch (err) {
+      if (err instanceof MpesaUnclear) {
+        await this.store.update(row.id, { note: ('Sent again, no answer: ' + err.message).slice(0, 300) });
+        return;
+      }
+      const why = this.asRefusal(err).message;
+      const body = { Result: { ResultType: 0, ResultCode: 1, ResultDesc: why, ConversationID: row.conversation_id, OriginatorConversationID: row.conversation_id } };
+      await this.applyPayoutAnswer(row, body.Result, body, false);
+    }
+  }
+
+  private async applyPayoutAnswer(row: LedgerRow, r: Record<string, unknown>, bodyIn: Record<string, unknown>, timedOut: boolean): Promise<void> {
+    // MarketSync knows the payout by its first id, whichever try Safaricom is answering.
+    const body = row.paybill === 'MPESA' && row.conversation_id && row.originator_id && row.originator_id !== row.conversation_id
+      ? { ...bodyIn, Result: { ...r, ConversationID: row.conversation_id, OriginatorConversationID: row.conversation_id } }
+      : bodyIn;
     const status: LedgerStatus = timedOut ? 'failed' : String(r.ResultCode) === '0' ? 'sent' : 'failed';
     // Safaricom repeats results; a payout that went stays gone.
     if (row.status !== 'sent') {
@@ -956,8 +970,7 @@ export class EstateGateway {
       paybill: { registeredAt: s.c2b_registered_at, result: s.c2b_result, confirmUrl: h.confirm, validateUrl: h.validate },
       gatewayUrl: this.opts.publicBase().replace(/\/+$/, '') + '/api/gateway/estate',
       balance: s.balance ?? null,
-      autoTopup: !!s.auto_topup,
-      topup: s.topup ?? null,
+      utilityTopup: this.topup ? await this.topup.view() : null,
       pull: s.pull ?? null,
       totals: await this.store.totals(),
       recent: (await this.store.recent(60)).map((r) => ({

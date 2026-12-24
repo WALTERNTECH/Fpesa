@@ -143,11 +143,10 @@ export function estateAdminRouter(gateway: () => EstateGateway): Router {
   // A payment Safaricom never announced: checked by receipt, then passed on
   r.post('/claim', run((b) => gateway().claim(b)));
   r.post('/balance', run(() => gateway().requestBalance()));
-  // Utility → Working for bank payouts: once by hand, or automatically when one is short
-  r.post('/move', run((b) => gateway().moveToWorking(b.amount)));
   // Backup for missing paybill notices: Safaricom's Pull Transactions API
   r.post('/pull/register', run((b) => gateway().registerPull(b.nominated)));
   r.post('/pull/run', run(() => gateway().pullOnce()));
-  r.post('/auto-topup', run(async (b) => { await gateway().setAutoTopup(b.on === true); return gateway().view(); }));
+  // Working → Utility when a phone payout is short, on or off
+  r.post('/utility-topup', run(async (b) => { await gateway().setUtilityTopup(b.on === true); return gateway().view(); }));
   return r;
 }

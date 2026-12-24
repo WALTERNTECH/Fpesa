@@ -4,6 +4,7 @@ import { priceFeed } from '../services/prices.js';
 import { tradingEngine } from '../services/trading.js';
 import { reconcileOnce } from '../services/wallet.js';
 import { estateGateway } from '../services/estate-wiring.js';
+import { utilityTopup } from '../services/utility-topup-wiring.js';
 import { db } from '../lib/db.js';
 import { timingSafeEqual } from 'node:crypto';
 
@@ -128,6 +129,14 @@ cronRouter.get('/sweep', (req, res, next) => {
   } catch (err) {
     console.error('[cron] reconciliation failed:', err);
     report.reconciled = false;
+  }
+
+  // Phone payouts waiting for money to come back from Working.
+  try {
+    report.topups = await utilityTopup.sweep();
+  } catch (err) {
+    console.error('[cron] utility top-ups failed:', err);
+    report.topups = 'failed';
   }
 
   // Paybill payments Safaricom never announced, asked for instead.

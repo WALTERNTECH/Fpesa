@@ -2612,8 +2612,10 @@ type MailView = {
 /* ------------------------------------------------- real-estate gateway */
 type EstateView = {
   pull: { registeredAt?: string | null; nominated?: string | null; lastAt?: string | null; lastResult?: string | null; found?: number } | null;
-  autoTopup: boolean;
-  topup: { status: 'asked' | 'ok' | 'failed'; at: string; amount: number; message?: string } | null;
+  utilityTopup: {
+    on: boolean;
+    recent: Array<{ id: string; kind: 'estate' | 'trader'; amount: number; status: string; note: string | null; created_at: string }>;
+  } | null;
   balance: { status: 'asked' | 'ok' | 'failed'; at: string; message?: string; accounts?: Array<{ name: string; available: number }> } | null;
   publicBase: string;
   publicBaseOk: boolean;
@@ -2705,9 +2707,31 @@ function EstatePanel(): JSX.Element {
         {d.balance?.status === 'ok' && <p className="note nomargin">Checked {ago(d.balance.at)} ago.</p>}
 
         <p className="note nomargin" style={{ marginTop: 10 }}>
-          Rent stays in the Utility account. Bank payouts (BusinessPayBill) and M-Pesa payouts are both paid from
-          Utility, and each must leave room for Safaricom&apos;s charge, which MarketSync deducts from the payout.
+          Money reaches Working only by Safaricom&apos;s automatic transfer (they set it up on request), or by hand in
+          the M-Pesa portal. Until then bank payouts wait and are tried again.
         </p>
+        {d.utilityTopup && (
+          <>
+            <div className="row" style={{ alignItems: 'center', marginTop: 12 }}>
+              <div style={{ flex: '1 1 260px' }}>
+                <b>Keep phone payouts working: {d.utilityTopup.on ? 'on' : 'off'}</b>
+                <p className="note nomargin">
+                  When a trader withdrawal or an M-Pesa payout is refused because Utility is short, what it needs is
+                  moved back from Working and the payout is sent again, once.
+                </p>
+              </div>
+              <button className="btn sm ghost" disabled={!!busy} onClick={() => void act('utility', async () => {
+                await call('/admin/estate/utility-topup', { on: !d.utilityTopup?.on });
+                setNotice(d.utilityTopup?.on ? 'Automatic top-up switched off.' : 'Automatic top-up switched on.');
+              })}>{busy === 'utility' ? 'Saving…' : d.utilityTopup.on ? 'Switch off' : 'Switch on'}</button>
+            </div>
+            {d.utilityTopup.recent.map((x) => (
+              <p key={x.id} className={x.status === 'failed' || x.status === 'unknown' ? 'preview bad' : 'preview'}>
+                {ago(x.created_at)} ago · {x.kind === 'trader' ? 'Trader withdrawal' : 'MarketSync payout'} · KSh {kes.format(x.amount)}: {x.note ?? 'Waiting for Safaricom'}
+              </p>
+            ))}
+          </>
+        )}
       </div>
 
       {t.unclaimed > 0 && <p className="preview bad">KSh {kes.format(t.unclaimed)} came into the paybill with an account that is neither a trading reference nor MarketSync rent. It is listed below.</p>}

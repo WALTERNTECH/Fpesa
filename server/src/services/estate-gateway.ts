@@ -384,7 +384,7 @@ export class EstateGateway {
   }
 
   /** From the sweep: the payments since the last look, as notices. */
-  async pullOnce(): Promise<{ tried: number; found: number }> {
+  async pullOnce(): Promise<{ tried: number; found: number; skipped?: Record<string, number> }> {
     const s = await this.store.settings();
     const p = s.pull;
     if (!p?.registeredAt) return { tried: 0, found: 0 };
@@ -397,6 +397,8 @@ export class EstateGateway {
       return d.getUTCFullYear() + '-' + z(d.getUTCMonth() + 1) + '-' + z(d.getUTCDate()) + ' ' + z(d.getUTCHours()) + ':' + z(d.getUTCMinutes()) + ':' + z(d.getUTCSeconds());
     };
     let found = 0, tried = 0, last = '';
+    // Kinds not counted as rent are named, not dropped in silence: a payment from another network may carry its own label
+    const skipped: Record<string, number> = {};
     try {
       for (let offset = 0, page = 0; page < 5; page++) {
         const res = await this.mpesa.pullQuery({ start: eat(from), end: eat(now), offset });
@@ -408,7 +410,11 @@ export class EstateGateway {
           tried++;
           const type = String(it.transactiontype ?? it.transactionType ?? '');
           const amount = Math.round(Number(it.amount));
-          if (!/c2b/i.test(type) || !(amount >= 1)) continue; // money in only
+          if (!/c2b/i.test(type) || !(amount >= 1)) { // money in only
+            const kind = type.slice(0, 40) || 'no type';
+            skipped[kind] = (skipped[kind] ?? 0) + 1;
+            continue;
+          }
           const before = await this.store.byReceipt(String(it.transactionId ?? '').toUpperCase());
           await this.onPaybillConfirm({
             TransactionType: 'Pay Bill', TransID: String(it.transactionId ?? ''), TransAmount: String(amount),
@@ -421,11 +427,12 @@ export class EstateGateway {
         if (items.length < 100) break;
         offset += items.length;
       }
-      await this.store.saveSettings({ pull: { ...p, cursor: new Date(now).toISOString(), lastAt: new Date(now).toISOString(), found: (p.found ?? 0) + found, lastResult: 'Checked ' + tried + ' payments' + (found ? ', ' + found + ' new' : '') + (last ? ' (' + last.slice(0, 80) + ')' : '') } });
+      await this.store.saveSettings({ pull: { ...p, cursor: new Date(now).toISOString(), lastAt: new Date(now).toISOString(), found: (p.found ?? 0) + found, lastResult: 'Checked ' + tried + ' payments' + (found ? ', ' + found + ' new' : '')
+        + (Object.keys(skipped).length ? ', skipped ' + Object.entries(skipped).slice(0, 4).map(([k, n]) => n + ' ' + k).join(', ') : '') + (last ? ' (' + last.slice(0, 80) + ')' : '') } });
     } catch (err) {
       await this.store.saveSettings({ pull: { ...p, lastAt: new Date(now).toISOString(), lastResult: 'Safaricom refused: ' + this.asRefusal(err).message.slice(0, 200) } });
     }
-    return { tried, found };
+    return { tried, found, ...(Object.keys(skipped).length ? { skipped } : {}) };
   }
 
 

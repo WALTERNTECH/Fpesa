@@ -138,6 +138,15 @@ export const estateStore: EstateStore = {
     return (data ?? []).map((r) => row(r)!);
   },
 
+  async lastNotice() {
+    const { data, error } = await db.from('estate_ledger').select('created_at')
+      .eq('direction', 'in').eq('kind', 'paybill').not('payload', 'is', null)
+      .is('payload->body->>RecoveredBy', null)
+      .order('created_at', { ascending: false }).limit(1);
+    if (error) fail('last notice', error);
+    return (data?.[0]?.created_at as string | undefined) ?? null;
+  },
+
   async recent(limit: number) {
     const { data, error } = await db.from('estate_ledger').select('*').order('created_at', { ascending: false }).limit(limit);
     if (error) fail('recent', error);

@@ -90,6 +90,9 @@ export type GatewaySettings = {
   pull?: PullState | null;
 };
 
+/** How far back Pull may look: Safaricom keeps 48 hours, less an hour's margin. */
+const PULL_WINDOW = 47 * 3600_000;
+
 export type PullState = {
   registeredAt?: string | null;
   nominated?: string | null;
@@ -134,6 +137,8 @@ export interface EstateStore {
   totals(): Promise<Totals>;
   dueRelays(limit: number): Promise<LedgerRow[]>;
   recent(limit: number): Promise<LedgerRow[]>;
+  /** When Safaricom last sent a paybill notice for rent by itself (recovered ones do not count). */
+  lastNotice(): Promise<string | null>;
   byId(id: string): Promise<LedgerRow | null>;
 }
 
@@ -318,6 +323,9 @@ export class EstateGateway {
       connectedAt: s.connected_at,
       paybillRegisteredAt: s.c2b_registered_at,
       paybillResult: s.c2b_result,
+      // Registered is not the same as arriving: Safaricom can hold our addresses and still call nobody
+      lastNoticeAt: await this.store.lastNotice().catch(() => null),
+      pull: { on: !!s.pull?.registeredAt, lastAt: s.pull?.lastAt ?? null, lastResult: s.pull?.lastResult ?? null },
       totals: await this.store.totals(),
       balance: s.balance ?? null,
     };
@@ -365,7 +373,8 @@ export class EstateGateway {
       const ok = codes.includes('0') || codes.includes('1000') || /success/i.test(String(res.ResponseDescription ?? ''));
       next = { ...(s.pull ?? {}), nominated, lastAt: new Date().toISOString(),
         registeredAt: ok ? new Date().toISOString() : s.pull?.registeredAt ?? null,
-        cursor: s.pull?.cursor ?? new Date(Date.now() - 6 * 3600_000).toISOString(),
+        // Safaricom keeps 48 hours: the first look goes back as far as it can
+        cursor: s.pull?.registeredAt && s.pull.cursor ? s.pull.cursor : new Date(Date.now() - PULL_WINDOW).toISOString(),
         lastResult: (ok ? 'Registered. ' : 'Not registered. ') + 'Safaricom replied: ' + JSON.stringify(res).slice(0, 220) };
     } catch (err) {
       next = { ...(s.pull ?? {}), nominated, lastAt: new Date().toISOString(), lastResult: 'Safaricom refused: ' + this.asRefusal(err).message.slice(0, 220) };
@@ -381,7 +390,7 @@ export class EstateGateway {
     if (!p?.registeredAt) return { tried: 0, found: 0 };
     const now = Date.now();
     // Overlap by 3 minutes so a payment on the edge is never missed (duplicates are ignored)
-    const from = Math.max(Date.parse(p.cursor ?? '') - 180_000 || now - 3600_000, now - 24 * 3600_000);
+    const from = Math.max(Date.parse(p.cursor ?? '') - 180_000 || now - 3600_000, now - PULL_WINDOW);
     const eat = (ms: number) => {
       const d = new Date(ms + 3 * 3600_000);
       const z = (n: number) => String(n).padStart(2, '0');
@@ -813,6 +822,13 @@ export class EstateGateway {
       await this.store.update(rowId, { status: 'rejected', note: why.slice(0, 300) });
       throw new EstateError('CHECK_FAILED', why, 400);
     }
+  }
+
+  /** How a receipt check ended, for the person who asked. */
+  async claimStatus(receiptIn: unknown): Promise<{ status: LedgerStatus | 'unknown'; amount?: number; note?: string | null }> {
+    const row = await this.store.byReceipt(String(receiptIn ?? '').trim().toUpperCase());
+    if (!row || row.direction !== 'in') return { status: 'unknown' };
+    return { status: row.status, amount: Number(row.amount), note: row.relay_error ?? row.note };
   }
 
   async onReceiptAnswer(body: Record<string, unknown>, timedOut: boolean): Promise<void> {

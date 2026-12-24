@@ -73,6 +73,7 @@ const store: EstateStore = {
   },
   async totals() { return totals(); },
   async dueRelays(limit) { return rows.filter((r) => !r.relayed_at && r.payload && r.relay_attempts < 30 && r.status !== 'verifying' && r.status !== 'rejected').slice(0, limit); },
+  async lastNotice() { return [...rows].reverse().find((r) => r.direction === 'in' && r.kind === 'paybill' && r.payload && !(r.payload.body as Record<string, unknown>)?.RecoveredBy)?.created_at ?? null; },
   async recent(limit) { return rows.slice(-limit).reverse(); },
 };
 

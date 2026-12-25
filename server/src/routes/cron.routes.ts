@@ -4,6 +4,7 @@ import { priceFeed } from '../services/prices.js';
 import { tradingEngine } from '../services/trading.js';
 import { reconcileOnce } from '../services/wallet.js';
 import { estateGateway } from '../services/estate-wiring.js';
+import { paymentConfig } from '../services/payment-config.js';
 import { utilityTopup } from '../services/utility-topup-wiring.js';
 import { db } from '../lib/db.js';
 import { timingSafeEqual } from 'node:crypto';
@@ -115,6 +116,10 @@ cronRouter.get('/sweep', (req, res, next) => {
     }
   }
   report.markets = rotated;
+
+  // This job skips the usual warm-up, so it reads the Safaricom keys itself:
+  // reconciling, top-ups and the paybill check all need them.
+  report.keys = await paymentConfig.ready();
 
   try {
     report.settled = await tradingEngine.settleDue();

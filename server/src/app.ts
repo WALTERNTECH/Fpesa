@@ -111,7 +111,10 @@ export function buildApp(): express.Express {
         next();
         return;
       }
-      void warmCaches().then(() => next(), () => next());
+      // Anything that may call Safaricom also waits for the keys themselves.
+      // Paybill notices do not: they need no keys, and Safaricom is waiting.
+      const needsKeys = /^\/(gateway\/estate|webhooks|wallet|internal|admin)(\/|$)/.test(req.path);
+      void warmCaches().then(() => (needsKeys ? paymentConfig.ready() : undefined)).then(() => next(), () => next());
     });
   }
 

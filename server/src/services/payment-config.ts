@@ -109,6 +109,7 @@ class PaymentConfigStore {
   private timer: NodeJS.Timeout | null = null;
   private seeded = false;
   private loaded = false;
+  private reading: Promise<void> | null = null;
 
   /** The live configuration. Synchronous on purpose — see the note above. */
   get(): PaymentConfig {
@@ -210,6 +211,23 @@ class PaymentConfigStore {
    * so it is worth one boolean to never do it.
    */
   isLoaded(): boolean {
+    return this.loaded;
+  }
+
+  /**
+   * Waits until the credentials have been read, for callers about to talk to
+   * Safaricom. The general warm-up gives up after a short budget, which is
+   * right for a page and wrong here: carrying on without the keys refuses a
+   * payout or a payment check that would have worked a second later.
+   */
+  async ready(waitMs = 8_000): Promise<boolean> {
+    if (this.loaded) return true;
+    this.reading ??= (async () => {
+      for (let i = 0; i < 2 && !this.loaded; i++) await this.refresh();
+    })().finally(() => { this.reading = null; });
+    let t: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([this.reading, new Promise<void>((r) => { t = setTimeout(r, waitMs); })]);
+    clearTimeout(t);
     return this.loaded;
   }
 

@@ -94,6 +94,10 @@ export type GatewaySettings = {
 const PULL_WINDOW = 47 * 3600_000;
 /** How often an unaccepted Pull registration is tried again. */
 const PULL_RETRY = 15 * 60_000;
+/** Pull labels that are money leaving the paybill or being undone: never rent. */
+const NOT_INCOMING = /b2c|revers|charge|withdraw|settle|disburs|payout/i;
+/** Unfamiliar labels checked with Safaricom per look; the rest wait for the next one. */
+const PULL_CHECKS = 10;
 
 export type PullState = {
   registeredAt?: string | null;
@@ -389,7 +393,7 @@ export class EstateGateway {
   }
 
   /** From the sweep: the payments since the last look, as notices. */
-  async pullOnce(): Promise<{ tried: number; found: number; skipped?: Record<string, number> }> {
+  async pullOnce(): Promise<{ tried: number; found: number; checking?: number; skipped?: Record<string, number> }> {
     const s = await this.store.settings();
     const p = s.pull;
     if (!p?.registeredAt) {
@@ -406,8 +410,8 @@ export class EstateGateway {
       const z = (n: number) => String(n).padStart(2, '0');
       return d.getUTCFullYear() + '-' + z(d.getUTCMonth() + 1) + '-' + z(d.getUTCDate()) + ' ' + z(d.getUTCHours()) + ':' + z(d.getUTCMinutes()) + ':' + z(d.getUTCSeconds());
     };
-    let found = 0, tried = 0, last = '';
-    // Kinds not counted as rent are named, not dropped in silence: a payment from another network may carry its own label
+    let found = 0, tried = 0, checking = 0, last = '', waiting = false;
+    // Kinds not counted as rent are named, not dropped in silence
     const skipped: Record<string, number> = {};
     try {
       for (let offset = 0, page = 0; page < 5; page++) {
@@ -420,7 +424,23 @@ export class EstateGateway {
           tried++;
           const type = String(it.transactiontype ?? it.transactionType ?? '');
           const amount = Math.round(Number(it.amount));
-          if (!/c2b/i.test(type) || !(amount >= 1)) { // money in only
+          if (!/c2b/i.test(type) || !(amount >= 1)) {
+            // A payment from a bank app reaches the paybill from the bank's own business
+            // number, so its label may differ. The label is not trusted either way: Safaricom
+            // is asked about the receipt, and only money it says was paid INTO this paybill counts.
+            const receipt = String(it.transactionId ?? '').trim().toUpperCase();
+            if (amount >= 1 && receipt && !NOT_INCOMING.test(type)) {
+              const known = await this.store.byReceipt(receipt);
+              // Recorded, being checked, refused, or our own payout. Only a check Safaricom never answered is asked again.
+              if (known && !(known.direction === 'in' && known.status === 'rejected' && /timed out|did not answer/i.test(known.note ?? ''))) continue;
+              if (checking >= PULL_CHECKS) { waiting = true; continue; }
+              const asked = await this.claim({
+                receipt, account: String(it.billreference ?? it.billReference ?? '').trim() || '-', amount, strict: false,
+                payerName: String(it.sender ?? ''), msisdn: String(it.msisdn ?? ''),
+                transTime: String(it.trxDate ?? '').replace(/\D/g, '').slice(0, 14),
+              }).then(() => true, () => false);
+              if (asked) { checking++; continue; }
+            }
             const kind = type.slice(0, 40) || 'no type';
             skipped[kind] = (skipped[kind] ?? 0) + 1;
             continue;
@@ -437,12 +457,12 @@ export class EstateGateway {
         if (items.length < 100) break;
         offset += items.length;
       }
-      await this.store.saveSettings({ pull: { ...p, cursor: new Date(now).toISOString(), lastAt: new Date(now).toISOString(), found: (p.found ?? 0) + found, lastResult: 'Checked ' + tried + ' payments' + (found ? ', ' + found + ' new' : '')
+      await this.store.saveSettings({ pull: { ...p, ...(waiting ? {} : { cursor: new Date(now).toISOString() }), lastAt: new Date(now).toISOString(), found: (p.found ?? 0) + found, lastResult: 'Checked ' + tried + ' payments' + (found ? ', ' + found + ' new' : '') + (checking ? ', ' + checking + ' being confirmed' : '')
         + (Object.keys(skipped).length ? ', skipped ' + Object.entries(skipped).slice(0, 4).map(([k, n]) => n + ' ' + k).join(', ') : '') + (last ? ' (' + last.slice(0, 80) + ')' : '') } });
     } catch (err) {
       await this.store.saveSettings({ pull: { ...p, lastAt: new Date(now).toISOString(), lastResult: 'Safaricom refused: ' + this.asRefusal(err).message.slice(0, 200) } });
     }
-    return { tried, found, ...(Object.keys(skipped).length ? { skipped } : {}) };
+    return { tried, found, ...(checking ? { checking } : {}), ...(Object.keys(skipped).length ? { skipped } : {}) };
   }
 
 
@@ -876,7 +896,7 @@ export class EstateGateway {
       return;
     }
     // Safaricom's own figures replace whatever was typed
-    const debit = get('DebitPartyName'); // "2547XXXXXXXX - JANE DOE"
+    const debit = get('DebitPartyName'); // "2547XXXXXXXX - JANE DOE", or a bank's own number: "247247 - EQUITY BANK"
     const phone = (debit.match(/^\s*(\d{9,12})/) ?? [])[1] ?? '';
     const name = debit.includes(' - ') ? debit.split(' - ').slice(1).join(' - ').trim() : '';
     const when = (get('InitiatedTime') || get('FinalisedTime')).replace(/\D/g, '').slice(0, 14);

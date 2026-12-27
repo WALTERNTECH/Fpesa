@@ -12,7 +12,7 @@ import { AuthModal } from './components/AuthModal';
 import { WalletModal } from './components/WalletModal';
 import { FpesaAuto } from './components/FpesaAuto';
 import { Toasts } from './components/Toasts';
-import { SCREEN_TITLE, type Screen } from './lib/screens';
+import { type Screen } from './lib/screens';
 
 /**
  * The app shell.
@@ -33,7 +33,7 @@ export function App(): JSX.Element {
 
   return (
     <div className="shell">
-      <TopBar screen={screen} title={SCREEN_TITLE[screen]} onMenu={() => setDrawer(true)} />
+      <TopBar onMenu={() => setDrawer(true)} onGo={setScreen} />
 
       <main className="shell-body">
         {screen === 'quotes' && <QuotesScreen onGo={setScreen} />}

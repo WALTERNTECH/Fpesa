@@ -7,10 +7,3 @@
  * a chart you are meant to study or a statement you are meant to read.
  */
 export type Screen = 'quotes' | 'charts' | 'trade' | 'history';
-
-export const SCREEN_TITLE: Record<Screen, string> = {
-  quotes: 'Quotes',
-  charts: 'Charts',
-  trade: 'Trade',
-  history: 'History',
-};

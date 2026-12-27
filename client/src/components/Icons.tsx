@@ -168,3 +168,27 @@ export function IconMenu({ size = 18 }: { size?: number }): JSX.Element {
     </svg>
   );
 }
+
+export function IconBriefcase({ size = 18 }: { size?: number }): JSX.Element {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true">
+      <rect x="3" y="7.5" width="18" height="12" rx="2" stroke="currentColor" strokeWidth={1.8} />
+      <path d="M9 7.5V6a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2v1.5" stroke="currentColor" strokeWidth={1.8} strokeLinecap="round" />
+      <path d="M3 12h18" stroke="currentColor" strokeWidth={1.8} />
+    </svg>
+  );
+}
+
+export function IconBell({ size = 18 }: { size?: number }): JSX.Element {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true">
+      <path
+        d="M18 9a6 6 0 1 0-12 0c0 5-2 6-2 6h16s-2-1-2-6Z"
+        stroke="currentColor"
+        strokeWidth={1.8}
+        strokeLinejoin="round"
+      />
+      <path d="M10.3 20a2 2 0 0 0 3.4 0" stroke="currentColor" strokeWidth={1.8} strokeLinecap="round" />
+    </svg>
+  );
+}

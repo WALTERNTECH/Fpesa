@@ -4114,3 +4114,110 @@ body { background: var(--white); }
   white-space: nowrap;
   min-width: 0;
 }
+
+/* ---------------------------------------------------------------- top bar
+ *
+ * Two controls left, two right, nothing in the middle. The screen name used
+ * to sit in the widest part of the bar, repeating what the tab bar already
+ * says, and it pushed the balance into a corner. The balance is the thing a
+ * trader looks at most, so it gets the end of the bar and a real target.
+ */
+.topbar {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 0 6px 0 2px;
+}
+
+.tb-gap { flex: 1 1 auto; }
+
+.tb-icon {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--ink);
+  cursor: pointer;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.tb-icon:active { background: var(--surface-2); }
+
+/* Sits on the notch of the briefcase rather than floating beside it, so a
+ * two-digit count grows outwards and never shifts the icon next to it. */
+.tb-badge {
+  position: absolute;
+  top: 4px;
+  right: 3px;
+  min-width: 15px;
+  height: 15px;
+  padding: 0 3px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 999px;
+  background: var(--danger);
+  color: #fff;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1;
+  pointer-events: none;
+}
+
+.tb-acct {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 36px;
+  margin-left: 2px;
+  padding: 0 8px 0 7px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--ink);
+  cursor: pointer;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.tb-acct:active { background: var(--surface-2); }
+
+.tb-amt {
+  font-size: 15px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+}
+
+.tb-acct svg { color: var(--muted); }
+
+/* Drawn rather than an emoji flag: Windows ships no colour flag glyphs, so
+ * the emoji renders as two grey letters on a good share of desktops. */
+.tb-flag {
+  position: relative;
+  display: inline-block;
+  width: 20px;
+  height: 14px;
+  border-radius: 3px;
+  overflow: hidden;
+  background: #0b3a7a;
+  flex: none;
+}
+
+.tb-flag .f-a,
+.tb-flag .f-b {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 2px;
+  background: #e8edf5;
+}
+
+.tb-flag .f-a { top: 4px; }
+.tb-flag .f-b { top: 9px; }

@@ -32,6 +32,13 @@ export function pgErrorCode(message: string | undefined): string | null {
     'WITHDRAWAL_IN_FLIGHT',
     'TRANSACTION_NOT_FOUND',
     'TURNOVER_NOT_MET',
+    // The withdrawal ceiling on a flagged test account. Its predecessor,
+    // B2C_LIMIT, was raised by fpesa_reserve_withdrawal for months and was
+    // never listed here — so every refusal it made arrived as "Could not
+    // start the withdrawal", with the real reason only ever in a server log.
+    // That is precisely the failure the note above describes.
+    'TEST_ACCOUNT_LIMIT',
+    'B2C_LIMIT',
     'FLOAT_LIMIT',
     'INVALID_AMOUNT',
     'INVALID_MODE',

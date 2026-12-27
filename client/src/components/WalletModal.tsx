@@ -80,10 +80,17 @@ export function WalletModal({ kind }: { kind: Kind }): JSX.Element {
 
   useEffect(() => stopPolling, []);
 
-  // Watch the transaction until the provider resolves it, or we give up
-  // waiting. The record itself is still reconciled server-side either way.
+  /**
+   * Watch the transaction until the provider resolves it, or we stop waiting.
+   *
+   * The wait used to be two minutes. A real deposit resolved at two minutes
+   * and nineteen seconds: the money left the phone, the server credited the
+   * balance, and this screen had already stopped looking — so it sat on a
+   * spinner and the balance behind it was never re-read. Five minutes is past
+   * what an STK prompt takes even when the trader is slow to enter their PIN.
+   */
   const startPolling = (id: string): void => {
-    deadlineRef.current = Date.now() + 2 * 60 * 1000;
+    deadlineRef.current = Date.now() + 5 * 60 * 1000;
     pollRef.current = window.setInterval(() => {
       void (async () => {
         try {
@@ -109,6 +116,11 @@ export function WalletModal({ kind }: { kind: Kind }): JSX.Element {
           if (Date.now() > deadlineRef.current) {
             stopPolling();
             setStage('done');
+            // Giving up watching is not the same as the payment failing, and
+            // this is exactly the case where it has quietly succeeded. Read
+            // the balance before leaving, so a deposit that landed late shows
+            // up instead of being invisible until the next reload.
+            await refreshUser();
           }
         } catch {
           // Keep polling; a dropped request is not a failed transaction.
@@ -166,6 +178,7 @@ export function WalletModal({ kind }: { kind: Kind }): JSX.Element {
       title={title}
       onClose={() => {
         stopPolling();
+        void refreshUser();
         closeModal();
       }}
     >
@@ -355,6 +368,7 @@ export function WalletModal({ kind }: { kind: Kind }): JSX.Element {
             style={{ marginTop: 20 }}
             onClick={() => {
               stopPolling();
+              void refreshUser();
               closeModal();
             }}
           >

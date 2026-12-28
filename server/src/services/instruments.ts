@@ -39,7 +39,25 @@ export type Instrument = {
   /** Fraction-of-price standard deviation per sqrt(second). */
   sigma: number;
   basePrice: number;
-  /** Decimal places the instrument quotes to. */
+  /**
+   * Decimal places the instrument quotes to.
+   *
+   * ## Why these are not round numbers
+   *
+   * Precision is the tick size, and the tick size is what a running profit
+   * moves in. A position's profit is `stake x multiplier x fractional move`,
+   * so the smallest step it can take is `stake x multiplier x 10^-p / price`.
+   * At two decimals on a price near 1000 that is one part in 100,000, which a
+   * multiplier of 2000 turns into 2% of the stake — the profit counter jumps
+   * in visible chunks and the position reads as though it only has a handful
+   * of values rather than moving with the market.
+   *
+   * Each instrument's precision is therefore chosen so one tick is roughly
+   * 1e-7 of price, whatever that price happens to be: more decimals on the
+   * cheap indices, fewer on the expensive ones. That puts the smallest step
+   * at about 0.02% of the stake at the largest multiplier, which reads as
+   * movement rather than as steps.
+   */
   precision: number;
   /** Multiplier scale relative to the reference instrument. */
   multiplierScale: number;
@@ -83,16 +101,16 @@ export const INSTRUMENTS: Instrument[] = [
   build(10, 6500, 3),
   build(15, 4750, 3),
   build(25, 3200, 3),
-  build(30, 2100, 3),
-  build(40, 780, 3),
-  build(50, 1850, 2),
-  build(60, 5600, 2),
-  build(75, 9400, 2),
-  build(90, 12800, 2),
-  build(100, env.synth.basePrice, 2),
-  build(150, 430, 3),
-  build(200, 7250, 2),
-  build(250, 15600, 2),
+  build(30, 2100, 4),
+  build(40, 780, 4),
+  build(50, 1850, 4),
+  build(60, 5600, 3),
+  build(75, 9400, 3),
+  build(90, 12800, 3),
+  build(100, env.synth.basePrice, 4),
+  build(150, 430, 4),
+  build(200, 7250, 3),
+  build(250, 15600, 3),
 ];
 
 const BY_SYMBOL = new Map(INSTRUMENTS.map((i) => [i.symbol, i]));

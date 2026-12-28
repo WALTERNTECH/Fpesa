@@ -1,4 +1,5 @@
 import { settings } from './settings.js';
+import { publishDigitPrecision } from './digits.js';
 import { usdKes } from './fx.js';
 import { exposureGuard } from './exposure.js';
 import { paymentConfig } from './payment-config.js';
@@ -76,6 +77,10 @@ export async function warmCaches(): Promise<void> {
       // background task never loads at all on a serverless deploy, and an
       // unloaded mailbox is indistinguishable from an unconfigured one.
       mailConfig.load(),
+    // Settlement reads a digit at this precision and refuses outright when a
+    // symbol has no row, so publishing it is part of coming up — not a thing
+    // to remember after adding a market.
+    publishDigitPrecision(),
     ]);
     // Only a completed pass counts as warm, so a timed-out one is retried by
     // the next request rather than being treated as done for thirty seconds.

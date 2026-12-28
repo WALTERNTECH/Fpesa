@@ -40,6 +40,16 @@ export function pgErrorCode(message: string | undefined): string | null {
     'TEST_ACCOUNT_LIMIT',
     'B2C_LIMIT',
     'FLOAT_LIMIT',
+    // Everything fpesa_place_trade can raise. None of these were listed, so a
+    // trader picking Over/Under on a market with no digit precision row was
+    // told "Could not open the trade. Please try again." — advice that could
+    // never work, because retrying does not create the row. Same failure mode
+    // as B2C_LIMIT above, on a different function.
+    'DIGITS_UNAVAILABLE',
+    'DIGIT_REQUIRED',
+    'DIGIT_RANGE',
+    'BARRIER_REQUIRED',
+    'INVALID_TYPE',
     'INVALID_AMOUNT',
     'INVALID_MODE',
     'NEGATIVE_VALUE',

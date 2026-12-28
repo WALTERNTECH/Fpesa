@@ -714,6 +714,33 @@ class TradingEngine {
           503
         );
       }
+      // Over/Under settles off the instrument's display precision and the
+      // database refuses the trade when the symbol has no row for it. That is
+      // a gap in our setup, not something the trader did, so say so plainly
+      // instead of asking them to try again at something that cannot succeed.
+      if (code === 'DIGITS_UNAVAILABLE') {
+        throw new TradeError(
+          'DIGITS_UNAVAILABLE',
+          'Over/Under and Even/Odd are not available on this market yet. The other markets have them.',
+          503
+        );
+      }
+      if (code === 'DIGIT_RANGE') {
+        throw new TradeError(
+          'DIGIT_RANGE',
+          'Over 9 and Under 0 can never win, so they are not offered. Pick another digit.',
+          400
+        );
+      }
+      if (code === 'DIGIT_REQUIRED') {
+        throw new TradeError('DIGIT_REQUIRED', 'Pick a digit from 0 to 9 for this ticket.', 400);
+      }
+      if (code === 'BARRIER_REQUIRED') {
+        throw new TradeError('BARRIER_REQUIRED', 'That ticket needs a barrier price.', 400);
+      }
+      if (code === 'INVALID_TYPE') {
+        throw new TradeError('INVALID_TYPE', 'That trade type is not offered.', 400);
+      }
       if (code === 'USER_NOT_FOUND') throw new TradeError('USER_NOT_FOUND', 'Account not found.', 404);
       console.error('[trading] place failed:', error.message);
       throw new TradeError('TRADE_FAILED', 'Could not open the trade. Please try again.', 500);

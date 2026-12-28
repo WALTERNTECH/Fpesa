@@ -49,10 +49,18 @@ export function signed(value: number): string {
 }
 
 /** Gold quotes carry two decimals; keep the digit count stable so it never jumps. */
-export function price(value: number): string {
+/**
+ * A price, at the number of decimals its own instrument quotes to.
+ *
+ * This used to be fixed at two. With instruments quoting to four, a price
+ * printed here would sit still across several real ticks while the profit
+ * built from the same number moved — the two would visibly disagree about
+ * whether the market had changed.
+ */
+export function price(value: number, precision = 2): string {
   return value.toLocaleString('en-US', {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
+    minimumFractionDigits: precision,
+    maximumFractionDigits: precision,
   });
 }
 

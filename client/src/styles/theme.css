@@ -4290,49 +4290,115 @@ body { background: var(--white); }
   .tb-pay { padding: 0; width: 34px; justify-content: center; }
 }
 
-/* ------------------------------------------- running position, on the chart
+
+/* ------------------------------------------------------------ current trade
  *
- * The same rows as the Trade tab, inlined under the chart on the screen the
- * position was opened from. Before this a trader placed a position here and
- * then watched an unchanged chart until a result toast told them it was over;
- * the position was running the whole time, two tabs away.
+ * The open position as a card of named figures, on the screen it was opened
+ * from. It replaces a one-line row: a row could show the P&L but not what
+ * the P&L was of, so a trader watching a number move had to remember their
+ * own entry, stake and expiry to make sense of it.
  *
  * It takes no space when nothing is open — the component renders null — so
- * the idle layout is exactly as it was.
+ * the idle chart screen is unchanged.
  */
-.mt-pane.pos-inline {
-  margin: 8px 0 0;
+.ct-wrap { display: flex; flex-direction: column; gap: 8px; }
+.ct-inline { margin-top: 8px; }
+
+.ct-card {
+  background: var(--white);
+  border: 1px solid var(--line);
   border-radius: var(--r-lg);
+  box-shadow: var(--shadow-sm);
   overflow: hidden;
 }
 
-.mt-pane.pos-inline .pos-row {
-  padding-top: 7px;
-  padding-bottom: 7px;
+.ct-title {
+  margin: 0;
+  padding: 9px 12px 7px;
+  font-size: 10.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.07em;
+  color: var(--subtle);
+  border-bottom: 1px solid var(--line);
 }
 
-/* Elapsed time, nothing more: it says the position is live and how far through
-   it is. It is deliberately not coloured by profit — a bar that filled green
-   would read as progress towards winning, which it is not. */
-.pos-row { position: relative; }
+.ct-rows { margin: 0; padding: 4px 12px 8px; }
 
-.pos-prog {
+.ct-rows > div {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 4px 0;
+}
+
+.ct-rows dt {
+  font-size: 12.5px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.ct-rows dd {
+  margin: 0;
+  font-size: 13.5px;
+  font-weight: 650;
+  color: var(--ink);
+  text-align: right;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* The market is context for the side, not a heading of its own. */
+.ct-mkt { font-weight: 550; color: var(--muted); }
+
+.ct-rows dd.ct-clock { color: #9a6a00; }
+.ct-rows dd.ct-clock.done { color: var(--muted); }
+
+/* No figure is not the same as a figure of zero. */
+.ct-rows dd.ct-pending { font-weight: 550; color: var(--muted); }
+
+/* The running bar. The fill is elapsed time; the tint is which way the
+   position currently stands, and it goes neutral once the outcome is with
+   the server and nothing on screen can honestly claim to know it. */
+.ct-bar {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 38px;
+  background: var(--surface-2);
+  border-top: 1px solid var(--line);
+  overflow: hidden;
+}
+
+.ct-fill {
   position: absolute;
   left: 0;
-  right: 0;
+  top: 0;
   bottom: 0;
-  height: 2px;
-  background: var(--surface-2);
-  overflow: hidden;
-}
-
-.pos-prog i {
-  display: block;
-  height: 100%;
-  background: var(--blue);
   transition: width 200ms linear;
 }
 
-/* Past expiry the outcome is with the server; the bar stops claiming to move. */
-.pos-prog.done i { background: var(--muted); transition: none; }
+.ct-bar.up .ct-fill { background: var(--up-soft, #d8f3e3); }
+.ct-bar.down .ct-fill { background: var(--down-soft, #fadfe2); }
+.ct-bar.settling .ct-fill { background: var(--surface-3, #e2e8f4); transition: none; }
 
+.ct-bar-text {
+  position: relative;
+  font-size: 12px;
+  font-weight: 750;
+  letter-spacing: 0.06em;
+  color: var(--ink);
+}
+
+.ct-bar.settling .ct-bar-text { color: var(--muted); }
+
+/* Every up/down colour in this sheet is scoped to its own component, so the
+   card needs its own: .ct-rows dd sets a colour and would otherwise win. */
+.ct-rows dd.up,
+.ct-rows dd b.up { color: var(--up); }
+.ct-rows dd.down,
+.ct-rows dd b.down { color: var(--down); }

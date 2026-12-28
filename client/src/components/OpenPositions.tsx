@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
 import { useApp, useTick } from '../store/app';
-import { usd, price as fmtPrice, durationLabel } from '../lib/format';
+import { usd, price as fmtPrice } from '../lib/format';
 import { isDigitTrade, lastDigit, unrealisedProfit } from '../lib/pnl';
+import type { Trade } from '../lib/types';
 
 /**
- * Open positions, as rows rather than cards.
+ * The open position, as a card of named figures.
  *
  * ## Why a binary ticket stops showing a figure at expiry
  *
@@ -20,23 +21,16 @@ import { isDigitTrade, lastDigit, unrealisedProfit } from '../lib/pnl';
  * settled as a loss — the display had no way to be right, and happened to be
  * wrong half the time.
  *
- * So once the countdown ends a binary ticket shows no figure at all. The
+ * So once the countdown ends a binary ticket shows no P&L and no return. The
  * outcome is genuinely not known yet, and the only honest thing on screen is
  * that it is settling.
+ *
+ * Note what the running figure on a binary is before expiry: not a fraction
+ * of the payout, but the whole of it or the whole of the stake, depending on
+ * where the digit stands this instant. It is one of the two amounts the
+ * contract can actually pay, which is why it is allowed on screen at all.
  */
-type Props = {
-  /**
-   * The chart screen's variant: no header, tighter rows.
-   *
-   * It is the same component rather than a second one because the rules about
-   * when a binary ticket may show a figure are subtle and were got wrong once
-   * already. A separate compact implementation would be a second place for
-   * them to drift.
-   */
-  compact?: boolean;
-};
-
-export function OpenPositions({ compact = false }: Props = {}): JSX.Element | null {
+export function OpenPositions({ compact = false }: { compact?: boolean } = {}): JSX.Element | null {
   const { openTrades, symbol, instruments, config, toUsd } = useApp();
   const { price } = useTick();
   const [now, setNow] = useState(() => Date.now());
@@ -59,25 +53,30 @@ export function OpenPositions({ compact = false }: Props = {}): JSX.Element | nu
 
   if (openTrades.length === 0) return null;
 
-  /** The price and precision belonging to the position's own market. */
-  const marketOf = (s: string): { price: number; precision: number } => {
+  const marketOf = (s: string): { price: number; precision: number; name: string } => {
     const summary = instruments.find((i) => i.symbol === s);
     const fromConfig = config.instruments.find((i) => i.symbol === s);
     return {
       price: s === symbol ? price : (summary?.price ?? 0),
       precision: summary?.precision ?? fromConfig?.precision ?? 2,
+      name: summary?.name ?? fromConfig?.name ?? s,
     };
   };
 
-  return (
-    <div className={'mt-pane' + (compact ? ' pos-inline' : '')}>
-      {!compact && (
-        <div className="pos-bar">
-          <span>Positions</span>
-          <span className="tnum">{openTrades.length}</span>
-        </div>
-      )}
+  /** The lead word: what was actually bet on, not just the direction. */
+  const pickOf = (trade: Trade): string => {
+    switch (trade.tradeType) {
+      case 'DIGITS_OVER': return 'OVER ' + (trade.barrierPrice ?? '');
+      case 'DIGITS_UNDER': return 'UNDER ' + (trade.barrierPrice ?? '');
+      case 'DIGITS_EVEN': return 'EVEN';
+      case 'DIGITS_ODD': return 'ODD';
+      case 'DIGITAL': return trade.direction === 'BUY' ? 'ABOVE' : 'BELOW';
+      default: return trade.direction;
+    }
+  };
 
+  return (
+    <div className={'ct-wrap' + (compact ? ' ct-inline' : '')}>
       {openTrades.map((trade) => {
         const market = marketOf(trade.symbol);
         const spot = market.price;
@@ -98,63 +97,71 @@ export function OpenPositions({ compact = false }: Props = {}): JSX.Element | nu
             ? (atExpiry.current.get(trade.id) ?? live)
             : live;
 
-        const what =
-          trade.tradeType === 'DIGITS_OVER'
-            ? 'over ' + (trade.barrierPrice ?? '')
-            : trade.tradeType === 'DIGITS_UNDER'
-              ? 'under ' + (trade.barrierPrice ?? '')
-              : trade.tradeType === 'DIGITS_EVEN'
-                ? 'even'
-                : trade.tradeType === 'DIGITS_ODD'
-                  ? 'odd'
-                  : trade.tradeType === 'DIGITAL'
-                    ? 'fixed'
-                    : trade.direction.toLowerCase();
+        const up = profit !== null && profit >= 0;
+        const sell = trade.direction === 'SELL';
 
-        const winning = profit !== null && profit > 0;
-
-        // How far through its life the position is. Derived from the clock
-        // alone — it is elapsed time, not a claim about the outcome.
+        // Elapsed time, nothing more. Deliberately not tinted by profit: a bar
+        // filling green would read as progress towards winning, which it is not.
         const span = Math.max(trade.durationSec * 1000, 1);
         const gone = Math.min(Math.max(1 - (expires - now) / span, 0), 1);
 
         return (
-          <article className="pos-row" key={trade.id}>
-            <div className="pos-main">
-              <div className="pos-head">
-                <span className="pos-sym">{trade.symbol},</span>
-                <span className={'pos-side ' + (trade.direction === 'BUY' ? 'buy' : 'sell')}>
-                  {what} {usd(toUsd(trade.stake))}
-                </span>
-                <span className="pos-len">{durationLabel(trade.durationSec)}</span>
+          <article className="ct-card" key={trade.id}>
+            <h3 className="ct-title">Current trade</h3>
+
+            <dl className="ct-rows">
+              <div>
+                <dt>Current trade</dt>
+                <dd>
+                  <b className={sell ? 'down' : 'up'}>{pickOf(trade)}</b>{' '}
+                  <span className="ct-mkt">{market.name}</span>
+                </dd>
               </div>
-              <div className="pos-prices tnum">
-                {fmtPrice(trade.entryPrice, market.precision)} →{' '}
-                {spot > 0 ? fmtPrice(spot, market.precision) : '—'}
-                {binary && spot > 0 && trade.tradeType !== 'DIGITAL' && (
-                  <> · {lastDigit(spot, market.precision)}</>
-                )}
+              <div>
+                <dt>Entry price</dt>
+                <dd className="tnum">{fmtPrice(trade.entryPrice, market.precision)}</dd>
               </div>
-            </div>
-            <div className="pos-right">
-              {profit === null ? (
-                <span className="pos-settling">settling</span>
-              ) : (
-                <span className={'pos-pnl tnum ' + (winning ? 'up' : 'down')}>
-                  {winning ? '' : '−'}
-                  {usd(toUsd(Math.abs(profit)))}
-                </span>
-              )}
-              <span className={'pos-clock tnum' + (expired ? ' done' : '')}>
-                {expired ? '0s' : seconds + 's'}
+              <div>
+                <dt>{binary && trade.tradeType !== 'DIGITAL' ? 'Price now · digit' : 'Price now'}</dt>
+                <dd className="tnum">
+                  {spot > 0 ? fmtPrice(spot, market.precision) : '—'}
+                  {binary && spot > 0 && trade.tradeType !== 'DIGITAL' && (
+                    <> · <b>{lastDigit(spot, market.precision)}</b></>
+                  )}
+                </dd>
+              </div>
+              <div>
+                <dt>Invested</dt>
+                <dd className="tnum">{usd(toUsd(trade.stake))}</dd>
+              </div>
+              <div>
+                <dt>Auto close</dt>
+                <dd className={'tnum ct-clock' + (expired ? ' done' : '')}>
+                  {expired ? 'now' : seconds + 's'}
+                </dd>
+              </div>
+              <div>
+                <dt>Live P&amp;L</dt>
+                <dd className={'tnum ' + (profit === null ? 'ct-pending' : up ? 'up' : 'down')}>
+                  {profit === null
+                    ? 'settling'
+                    : (up ? '+' : '−') + usd(toUsd(Math.abs(profit)))}
+                </dd>
+              </div>
+              <div>
+                <dt>Est. return</dt>
+                <dd className={'tnum ' + (profit === null ? 'ct-pending' : up ? 'up' : 'down')}>
+                  {profit === null ? '—' : usd(toUsd(Math.max(trade.stake + profit, 0)))}
+                </dd>
+              </div>
+            </dl>
+
+            <div className={'ct-bar' + (expired ? ' settling' : up ? ' up' : ' down')}>
+              <span className="ct-fill" style={{ width: (gone * 100).toFixed(2) + '%' }} />
+              <span className="ct-bar-text">
+                {expired ? 'SETTLING TRADE' : 'PROCESSING TRADE (' + seconds + 'S)'}
               </span>
             </div>
-            <span
-              className={'pos-prog' + (expired ? ' done' : '')}
-              aria-hidden="true"
-            >
-              <i style={{ width: (gone * 100).toFixed(2) + '%' }} />
-            </span>
           </article>
         );
       })}

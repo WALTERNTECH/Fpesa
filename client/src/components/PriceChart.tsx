@@ -42,7 +42,9 @@ export function PriceChart(): JSX.Element {
   const { symbol, instrument, connected } = useApp();
   const precision = instrument?.precision ?? 2;
   const [timeframe, setTimeframe] = useState<Timeframe>('5s');
-  const [kind, setKind] = useState<Kind>('area');
+  // Candles by default: the line hid the shape of the move, and the chart is
+  // the thing a trader reads before committing.
+  const [kind, setKind] = useState<Kind>('candle');
 
   const boxRef = useRef<HTMLDivElement>(null);
   const chartRef = useRef<IChartApi | null>(null);

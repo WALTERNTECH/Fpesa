@@ -18,6 +18,8 @@ import { analyseTrade } from '../lib/stats.js';
 import { env } from '../env.js';
 import { peekRate, toKes } from '../services/fx.js';
 import { settings } from '../services/settings.js';
+import { paymentConfig } from '../services/payment-config.js';
+import { MPESA_PAYOUT_BANDS } from '../services/payout-charge.js';
 import { executionStats } from '../services/execution-stats.js';
 import { testRig } from '../services/test-rig.js';
 
@@ -448,6 +450,8 @@ marketRouter.get('/config', async (req, res) => {
     maxDeposit: env.maxDeposit,
     minWithdrawal: env.minWithdrawal,
     minWithdrawalUsd: env.minWithdrawalUsd,
+    // Shown before a withdrawal is confirmed; empty when no charge is taken out of it
+    withdrawalCharges: paymentConfig.get().provider === 'daraja' ? MPESA_PAYOUT_BANDS : [],
     /**
      * Deliberately the same value as depositCurrency. The platform quotes in
      * one currency in both directions — money going out in shillings while

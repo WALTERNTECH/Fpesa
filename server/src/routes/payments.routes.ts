@@ -65,7 +65,7 @@ async function history(): Promise<Array<Record<string, unknown>>> {
 async function awaitingResult(): Promise<Array<Record<string, unknown>>> {
   const { data } = await db
     .from('transactions')
-    .select('id, user_id, reference, amount, phone, created_at, provider_txn_id, result_desc')
+    .select('id, user_id, reference, amount, payout_charge, phone, created_at, provider_txn_id, result_desc')
     .eq('kind', 'WITHDRAWAL')
     .eq('status', 'PENDING')
     .order('created_at', { ascending: true })
@@ -91,7 +91,8 @@ async function awaitingResult(): Promise<Array<Record<string, unknown>>> {
   return rows.map((r) => ({
     reference: r.reference,
     user: nameOf.get(String(r.user_id)) ?? '—',
-    amount: Number(r.amount),
+    // What was sent, so it can be found on the M-Pesa statement
+    amount: Number(r.amount) - Number(r.payout_charge ?? 0),
     phone: r.phone,
     createdAt: r.created_at,
     minutes: Math.round((Date.now() - Date.parse(String(r.created_at))) / 60000),

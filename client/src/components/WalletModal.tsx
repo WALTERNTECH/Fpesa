@@ -8,6 +8,15 @@ import type { Transaction } from '../lib/types';
 type Kind = 'deposit' | 'withdraw';
 type Stage = 'form' | 'waiting' | 'done';
 
+/** Same sum as the server's payout-charge.ts, for the quote only. The server's figure is what is sent. */
+function afterCharge(gross: number, bands: Array<{ upTo: number; charge: number }>): number {
+  let net = bands.length ? 0 : gross;
+  bands.forEach((b, i) => {
+    net = Math.max(net, Math.min(i === bands.length - 1 ? Infinity : b.upTo, gross - b.charge));
+  });
+  return net;
+}
+
 const QUICK = [100, 500, 1000, 2500, 5000, 10000];
 
 export function WalletModal({ kind }: { kind: Kind }): JSX.Element {
@@ -107,7 +116,7 @@ export function WalletModal({ kind }: { kind: Kind }): JSX.Element {
                 tone: 'win',
                 icon: '✓',
                 title: (isDeposit ? 'Deposit' : 'Withdrawal') + ' complete',
-                detail: ksh(tx.amount) + (tx.mpesaReceipt ? ' · ' + tx.mpesaReceipt : ''),
+                detail: ksh(tx.amount - (tx.charge ?? 0)) + (tx.mpesaReceipt ? ' · ' + tx.mpesaReceipt : ''),
               });
             }
             return;
@@ -167,6 +176,13 @@ export function WalletModal({ kind }: { kind: Kind }): JSX.Element {
     : inUsd
       ? Math.round(value * rate)
       : value;
+  // On a withdrawal M-Pesa's charge comes out first, so the phone receives less
+  const receivedKes = isDeposit
+    ? chargedKes
+    : txn
+      ? txn.amount - (txn.charge ?? 0)
+      : afterCharge(Math.round(chargedKes), config.withdrawalCharges ?? []);
+  const chargeKes = Math.round(chargedKes) - receivedKes;
 
   const title = isDeposit ? 'Deposit via M-Pesa' : 'Withdraw to M-Pesa';
   const inlineError = error ?? validationError();
@@ -252,13 +268,19 @@ export function WalletModal({ kind }: { kind: Kind }): JSX.Element {
                 <b className="tnum">
                   {Number.isFinite(value) && value > 0
                     ? (isDeposit ? 'M-Pesa will ask for ' : 'You will receive ') +
-                      ksh(Math.round(value * rate), true)
+                      ksh(isDeposit ? Math.round(value * rate) : receivedKes, true)
                     : 'Enter an amount'}
                 </b>
               </div>
             ) : (
               <div className="field-error" style={{ color: 'var(--subtle)' }}>
                 Minimum {ksh(minimum, true)}.
+              </div>
+            )}
+            {!isDeposit && value > 0 && chargeKes > 0 && (
+              <div className="field-error" style={{ color: 'var(--muted)' }}>
+                {inUsd ? '' : 'You will receive ' + ksh(receivedKes, true) + '. '}
+                M-Pesa charge {ksh(chargeKes, true)}, taken from the {ksh(Math.round(chargedKes), true)}.
               </div>
             )}
           </div>
@@ -330,7 +352,7 @@ export function WalletModal({ kind }: { kind: Kind }): JSX.Element {
           <p className="d">
             {isDeposit
               ? 'Enter your M-Pesa PIN on the prompt to deposit ' + ksh(chargedKes) + '.'
-              : 'Transferring ' + ksh(chargedKes) + ' to ' + displayPhone(phone || user?.phone || '') + '.'}
+              : 'Transferring ' + ksh(receivedKes) + ' to ' + displayPhone(phone || user?.phone || '') + '.'}
           </p>
           {txn && (
             <p className="form-note" style={{ marginTop: 16 }}>
@@ -354,7 +376,7 @@ export function WalletModal({ kind }: { kind: Kind }): JSX.Element {
           </div>
           <p className="d" style={{ color: 'var(--muted)' }}>
             {txn.status === 'SUCCESS'
-              ? ksh(txn.amount) +
+              ? ksh(receivedKes) +
                 (txn.mpesaReceipt ? ' · M-Pesa ref ' + txn.mpesaReceipt : '')
               : txn.status === 'PENDING'
                 ? 'This is taking longer than usual. We will update your balance the moment M-Pesa confirms.'

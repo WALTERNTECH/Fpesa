@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { api } from '../lib/api';
 import { useApp } from '../store/app';
-import { usd, clockTime, displayPhone } from '../lib/format';
+import { ksh, usd, clockTime, displayPhone } from '../lib/format';
 import type { Transaction } from '../lib/types';
 import { IconRefresh } from './Icons';
 import { Skeleton } from './Skeleton';
@@ -158,6 +158,13 @@ export function FundingHistory({ kind }: Props): JSX.Element {
                       trader's own M-Pesa statement. */}
                   <span className="tnum">{t.mpesaReceipt ?? t.reference}</span>
                 </div>
+                {(t.charge ?? 0) > 0 && (
+                  <div className="mt-r2">
+                    <span className="tnum">
+                      {ksh(t.amount - (t.charge ?? 0), true)} to M-Pesa, after its {ksh(t.charge ?? 0, true)} charge
+                    </span>
+                  </div>
+                )}
               </article>
             );
           })}

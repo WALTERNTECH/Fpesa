@@ -19,6 +19,7 @@ import { paymentConfig } from './payment-config.js';
 import { solvency } from './solvency.js';
 import { sendWithdrawalPaid } from './mailer.js';
 import { utilityTopup } from './utility-topup-wiring.js';
+import { splitPayout } from './payout-charge.js';
 
 export type TxRow = {
   id: string;
@@ -31,6 +32,8 @@ export type TxRow = {
   reference: string;
   mpesa_receipt: string | null;
   result_desc: string | null;
+  /** Safaricom's charge, taken out of a withdrawal before it is sent */
+  payout_charge?: string | number | null;
   created_at: string;
   updated_at: string;
 };
@@ -44,6 +47,8 @@ export type PublicTx = {
   reference: string;
   mpesaReceipt: string | null;
   message: string | null;
+  /** M-Pesa's charge on a withdrawal; amount less this is what reaches the phone */
+  charge: number;
   createdAt: string;
   updatedAt: string;
 };
@@ -58,6 +63,7 @@ export function toPublicTx(row: TxRow): PublicTx {
     reference: row.reference,
     mpesaReceipt: row.mpesa_receipt,
     message: row.result_desc,
+    charge: Number(row.payout_charge ?? 0),
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -410,16 +416,25 @@ export async function startWithdrawal(user: {
     // genuine result arrived looking forged, was ignored, and stranded a payout
     // that had actually gone out. Reserving it first closes that.
     const payoutId = newPayoutId(ref);
-    if (payoutId) {
-      await db
+
+    // On the direct integration Safaricom's charge comes out of the withdrawal,
+    // the same way it comes out of a rent payout: sent on top, it left every
+    // payout short by exactly the charge. Stored with the row, because a second
+    // send has to be for the same figure and the trader is shown it.
+    const { net, charge } = paymentConfig.get().provider === 'daraja' ? splitPayout(value) : { net: value, charge: 0 };
+    if (payoutId || charge) {
+      const { error: noted } = await db
         .from('transactions')
-        .update({ provider_txn_id: payoutId, updated_at: new Date().toISOString() })
+        .update({ ...(payoutId ? { provider_txn_id: payoutId } : {}), payout_charge: charge, updated_at: new Date().toISOString() })
         .eq('id', row.id);
+      // Nothing has been sent yet, so the balance goes straight back
+      if (noted) throw new Error('could not record the payout: ' + noted.message);
+      row.payout_charge = charge;
     }
 
     const provider = await initiateB2CPayout({
       phone,
-      amount: value,
+      amount: net,
       reference: ref,
       description: 'Fpesa withdrawal',
       callbackUrl: url,
@@ -488,14 +503,14 @@ export async function finaliseTransaction(
 
   const { data: existing } = await db
     .from('transactions')
-    .select('id, kind, user_id, amount, status')
+    .select('id, kind, user_id, amount, status, payout_charge')
     .eq('reference', ref)
     .maybeSingle();
   if (!existing) {
     console.warn('[wallet] callback for unknown reference ' + ref);
     return;
   }
-  const tx = existing as { id: string; kind: 'DEPOSIT' | 'WITHDRAWAL' | 'FLOAT_TOPUP'; user_id: string; amount: string | number; status: string };
+  const tx = existing as { id: string; kind: 'DEPOSIT' | 'WITHDRAWAL' | 'FLOAT_TOPUP'; user_id: string; amount: string | number; status: string; payout_charge?: string | number | null };
   if (tx.status !== 'PENDING') return;
 
   // A float top-up moves the operator's own money, not a trader balance, so it
@@ -579,7 +594,8 @@ export async function finaliseTransaction(
     // the caller retries.
     if (tx.kind === 'WITHDRAWAL' && who?.email) {
       const receiptResult = await sendWithdrawalPaid(who.email, {
-        amount: 'KSh ' + Number(tx.amount).toLocaleString('en-KE', {
+        // What reached the phone, so it matches the trader's M-Pesa message
+        amount: 'KSh ' + (Number(tx.amount) - Number(tx.payout_charge ?? 0)).toLocaleString('en-KE', {
           minimumFractionDigits: 2,
           maximumFractionDigits: 2,
         }),
@@ -713,7 +729,7 @@ export async function resendWithdrawal(ref: string): Promise<void> {
   try {
     await initiateB2CPayout({
       phone: row.phone,
-      amount: Number(row.amount),
+      amount: Number(row.amount) - Number(row.payout_charge ?? 0),
       reference: ref,
       description: 'Fpesa withdrawal',
       callbackUrl: callbackUrl(),

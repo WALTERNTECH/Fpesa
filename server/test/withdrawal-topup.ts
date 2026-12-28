@@ -44,6 +44,11 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   if (u.hostname !== 'db.test') throw new Error('unexpected call to ' + u.host);
   const name = u.pathname.split('/').pop()!;
   if (u.pathname.includes('/rpc/')) {
+    if (name === 'fpesa_reserve_withdrawal') {
+      const row = { id: 'tx' + ++n, user_id: body.p_user, kind: 'WITHDRAWAL', amount: body.p_amount, status: 'PENDING', phone: body.p_phone, reference: body.p_reference, provider_txn_id: null, payout_charge: 0, created_at: new Date().toISOString() };
+      tables.transactions.push(row);
+      return json({ transaction: row, balance: 0 });
+    }
     if (name !== 'fpesa_settle_withdrawal') throw new Error('unexpected rpc ' + name);
     const t = tables.transactions.find((r) => r.reference === body.p_reference)!;
     t.status = body.p_status;
@@ -72,7 +77,8 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   return json(hits);
 }) as typeof fetch;
 
-const { handleProviderCallback } = await import('../src/services/wallet.js');
+const { handleProviderCallback, startWithdrawal } = await import('../src/services/wallet.js');
+const { splitPayout, MPESA_PAYOUT_BANDS } = await import('../src/services/payout-charge.js');
 const { utilityTopup } = await import('../src/services/utility-topup-wiring.js');
 const { paymentConfig } = await import('../src/services/payment-config.js');
 Object.assign((paymentConfig as unknown as { current: Row }).current, {
@@ -169,6 +175,31 @@ await utilityTopup.setOn(false);
 const i = withdraw('W0000000009');
 await result('W0000000009', 'W0000000009-first', '1');
 check(i.status === 'FAILED', 'switched off: fails as before');
+
+// 10. Safaricom's charge comes out of the withdrawal (27 Dec: KSh 130 refused with 131 in Utility)
+await utilityTopup.setOn(true);
+const trader = { id: 'u1', phone: '254700000001', username: 'tester' };
+const from = payouts.length;
+const j = await startWithdrawal(trader, 130);
+const jr = tables.transactions.find((t) => t.reference === j.reference)!;
+check(payouts.length === from + 1 && payouts[from]!.Amount === 125 && jr.amount === 130 && jr.payout_charge === 5 && j.charge === 5, 'KSh 130: 125 sent, 5 kept for Safaricom, 130 off the balance', [payouts[from], jr]);
+check(jr.provider_txn_id === payouts[from]!.OriginatorConversationID, 'the id its result will quote is stored with it');
+await result(j.reference, String(jr.provider_txn_id), '1');
+await moveAnswer(0);
+check(payouts.length === from + 2 && payouts[from + 1]!.Amount === 125, 'sent again after a top-up: the same 125, not 130', payouts[from + 1]);
+await result(j.reference, String(jr.provider_txn_id), '0');
+check(jr.status === 'SUCCESS', 'and settled', jr.status);
+
+// 11. Every whole amount: it and the charge on what is sent fit, and no shilling is lost for nothing
+const fee = (sent: number): number => (MPESA_PAYOUT_BANDS.find((b) => sent <= b.upTo) ?? MPESA_PAYOUT_BANDS[MPESA_PAYOUT_BANDS.length - 1]!).charge;
+let wrong = '';
+for (let g = 1; g <= 260_000 && !wrong; g++) {
+  const { net, charge } = splitPayout(g);
+  if (net + charge !== g || net < 1 || net + fee(net) > g || charge > 13) wrong = 'at ' + g + ': ' + net + '+' + charge;
+  // One shilling more must not fit
+  if (net + 1 + fee(net + 1) <= g) wrong = 'too little at ' + g;
+}
+check(!wrong, 'the split is right for every amount up to 260,000', wrong);
 
 console.log(passed + ' passed, ' + failed + ' failed');
 process.exit(failed ? 1 : 0);

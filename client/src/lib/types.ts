@@ -216,6 +216,8 @@ export type Transaction = {
   reference: string;
   mpesaReceipt: string | null;
   message: string | null;
+  /** M-Pesa's charge on a withdrawal; amount less this is what reaches the phone */
+  charge?: number;
   createdAt: string;
   updatedAt: string;
 };
@@ -328,6 +330,8 @@ export type PlatformConfig = {
   minWithdrawal: number;
   /** The payout minimum in dollars — what the withdrawal screen shows. */
   minWithdrawalUsd: number;
+  /** M-Pesa's charge by amount sent; empty when none is taken out */
+  withdrawalCharges?: Array<{ upTo: number; charge: number }>;
   /** Always matches depositCurrency: the platform quotes one currency. */
   withdrawalCurrency: 'USD' | 'KES';
   maxWithdrawal: number;

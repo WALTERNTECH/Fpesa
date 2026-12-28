@@ -6,7 +6,7 @@
  * served from cache.
  */
 
-const VERSION = 'v9';
+const VERSION = 'v10';
 const SHELL = VERSION + '-shell';
 const ASSETS = VERSION + '-assets';
 

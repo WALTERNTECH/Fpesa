@@ -4402,3 +4402,51 @@ body { background: var(--white); }
 .ct-rows dd b.up { color: var(--up); }
 .ct-rows dd.down,
 .ct-rows dd b.down { color: var(--down); }
+
+/* The button a trade is actually being placed on.
+ *
+ * Both buttons of a pair go disabled while one is in flight, which is right —
+ * a second trade must not be fired into the same moment. But :disabled fades
+ * them identically, so pressing Even dimmed Even and Odd alike and read as
+ * both having been pressed. The one being placed stays lit; the other is the
+ * only one that fades. */
+.tk-go.placing:disabled {
+  opacity: 1;
+  cursor: progress;
+  animation: tk-pulse 900ms ease-in-out infinite;
+}
+
+@keyframes tk-pulse {
+  0%, 100% { filter: brightness(1); }
+  50% { filter: brightness(1.14); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tk-go.placing:disabled { animation: none; }
+}
+
+/* A position that has closed. It is no longer counting down, so the bar is
+   full and carries the figure the server settled it at. */
+.ct-closed { border-color: var(--line); opacity: 0.97; }
+.ct-closed .ct-fill { transition: none; }
+
+/* The bar is one row of the app, not a tray things float in.
+ *
+ * .topbar was declared three times and the last one won, leaving 2px of
+ * padding on the left against 6px on the right — so nothing lined up with
+ * the content below it, and the controls read as dropped wherever they fell.
+ * One symmetric gutter, matching the cards under it. */
+.topbar {
+  gap: 8px;
+  padding: 0 12px;
+  padding-top: var(--safe-t, 0);
+}
+
+/* The balance owns the left edge, so it must not be pushed by a long figure. */
+.topbar .tb-acct {
+  flex: 0 1 auto;
+  min-width: 0;
+  margin-left: -6px;
+}
+
+.topbar .tb-cash { margin-right: -2px; }

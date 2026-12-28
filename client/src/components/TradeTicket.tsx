@@ -163,7 +163,7 @@ export function TradeTicket(): JSX.Element {
           <div className="tk-side">
             <span className="tk-payout">Payout {payout(left?.payoutRate)}</span>
             <button
-              className="tk-go up"
+              className={'tk-go up' + (tradeBusy === (isEvenOdd ? 'EVEN' : 'OVER') ? ' placing' : '')}
               disabled={blocked || !left}
               onClick={() => void submitTrade('BUY', isEvenOdd ? 'EVEN' : 'OVER')}
             >
@@ -181,7 +181,7 @@ export function TradeTicket(): JSX.Element {
           <div className="tk-side">
             <span className="tk-payout">Payout {payout(right?.payoutRate)}</span>
             <button
-              className="tk-go down"
+              className={'tk-go down' + (tradeBusy === (isEvenOdd ? 'ODD' : 'UNDER') ? ' placing' : '')}
               disabled={blocked || !right}
               onClick={() => void submitTrade('BUY', isEvenOdd ? 'ODD' : 'UNDER')}
             >
@@ -200,7 +200,11 @@ export function TradeTicket(): JSX.Element {
         <div className="tk-actions">
           <div className="tk-side">
             <span className="tk-payout">Target {usd(validStake * config.maxProfitMultiple)}</span>
-            <button className="tk-go up" disabled={blocked} onClick={() => void submitTrade('BUY')}>
+            <button
+              className={'tk-go up' + (tradeBusy === 'BUY' ? ' placing' : '')}
+              disabled={blocked}
+              onClick={() => void submitTrade('BUY')}
+            >
               <span className="n">Rise</span>
               <span className="p tnum">
                 {tradeBusy === 'BUY' ? 'Placing…' : '×' + Math.round(multiplier)}
@@ -209,7 +213,11 @@ export function TradeTicket(): JSX.Element {
           </div>
           <div className="tk-side">
             <span className="tk-payout">Target {usd(validStake * config.maxProfitMultiple)}</span>
-            <button className="tk-go down" disabled={blocked} onClick={() => void submitTrade('SELL')}>
+            <button
+              className={'tk-go down' + (tradeBusy === 'SELL' ? ' placing' : '')}
+              disabled={blocked}
+              onClick={() => void submitTrade('SELL')}
+            >
               <span className="n">Fall</span>
               <span className="p tnum">
                 {tradeBusy === 'SELL' ? 'Placing…' : '×' + Math.round(multiplier)}

@@ -1,57 +1,51 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useApp, useTick } from '../store/app';
 import { usd, price as fmtPrice } from '../lib/format';
 import { isDigitTrade, lastDigit, unrealisedProfit } from '../lib/pnl';
 import type { Trade } from '../lib/types';
 
 /**
- * The open position, as a card of named figures.
+ * The current trade, as a card of named figures.
  *
- * ## Why a binary ticket stops showing a figure at expiry
+ * ## Why no figure is shown once the countdown ends
  *
- * A scaled position has a value at every instant, because its payout is a
- * continuous function of the price. Freezing that at the countdown's end is
- * right: settlement uses the price at expiry, and the last figure the trader
- * saw is within a poll of it.
+ * The running figure here is computed from the last tick this client received.
+ * Settlement is computed on the server, from the price at the expiry tick —
+ * a price this client may never see, because ticks are polled and a position
+ * on a market other than the one on screen refreshes only every ten seconds.
+ * A scaled position multiplies the gap between two prices by its multiplier,
+ * so a stale tick is not a small error: it is how a position that closed at
+ * +$30 could have been showing +$200 a moment earlier.
  *
- * A digit or digital ticket has no such value. It pays one amount or nothing,
- * decided by a single comparison at the expiry tick, and the digit standing a
- * fraction of a second earlier says nothing about the one that settles it.
- * Freezing that figure was showing a trader "+$90" on a ticket that then
- * settled as a loss — the display had no way to be right, and happened to be
- * wrong half the time.
+ * Freezing the last running figure therefore asserted a result this client had
+ * no way to know, and the server then contradicted it. Now the position says
+ * it is settling, and closes on the figure the server actually settled it at,
+ * which arrives a moment later.
  *
- * So once the countdown ends a binary ticket shows no P&L and no return. The
- * outcome is genuinely not known yet, and the only honest thing on screen is
- * that it is settling.
+ * ## Why a binary shows no running figure either, past expiry
  *
- * Note what the running figure on a binary is before expiry: not a fraction
- * of the payout, but the whole of it or the whole of the stake, depending on
- * where the digit stands this instant. It is one of the two amounts the
- * contract can actually pay, which is why it is allowed on screen at all.
+ * A digit or digital ticket pays one amount or nothing, decided by a single
+ * comparison at the expiry tick. The digit standing a fraction of a second
+ * earlier says nothing about the one that settles it. Before expiry the figure
+ * shown is the whole payout or the whole stake — one of the two amounts the
+ * contract can actually pay, never a fraction of either.
  */
 export function OpenPositions({ compact = false }: { compact?: boolean } = {}): JSX.Element | null {
-  const { openTrades, symbol, instruments, config, toUsd } = useApp();
+  const { openTrades, justSettled, symbol, instruments, config, toUsd } = useApp();
   const { price } = useTick();
   const [now, setNow] = useState(() => Date.now());
 
-  /** The running figure as it stood when a continuous position expired. */
-  const atExpiry = useRef<Map<string, number>>(new Map());
+  const settledIds = new Set(justSettled.map((t) => t.id));
+  const running = openTrades.filter((t) => !settledIds.has(t.id));
+  const cards = [...running, ...justSettled];
 
   useEffect(() => {
-    if (openTrades.length === 0) return;
+    if (cards.length === 0) return;
     const id = window.setInterval(() => setNow(Date.now()), 200);
     return () => window.clearInterval(id);
-  }, [openTrades.length]);
+  }, [cards.length]);
 
-  useEffect(() => {
-    const open = new Set(openTrades.map((t) => t.id));
-    for (const id of atExpiry.current.keys()) {
-      if (!open.has(id)) atExpiry.current.delete(id);
-    }
-  }, [openTrades]);
-
-  if (openTrades.length === 0) return null;
+  if (cards.length === 0) return null;
 
   const marketOf = (s: string): { price: number; precision: number; name: string } => {
     const summary = instruments.find((i) => i.symbol === s);
@@ -63,7 +57,6 @@ export function OpenPositions({ compact = false }: { compact?: boolean } = {}): 
     };
   };
 
-  /** The lead word: what was actually bet on, not just the direction. */
   const pickOf = (trade: Trade): string => {
     switch (trade.tradeType) {
       case 'DIGITS_OVER': return 'OVER ' + (trade.barrierPrice ?? '');
@@ -77,41 +70,41 @@ export function OpenPositions({ compact = false }: { compact?: boolean } = {}): 
 
   return (
     <div className={'ct-wrap' + (compact ? ' ct-inline' : '')}>
-      {openTrades.map((trade) => {
+      {cards.map((trade) => {
         const market = marketOf(trade.symbol);
         const spot = market.price;
+
+        // Settled: the server's own figures, not an estimate of them.
+        const closed = settledIds.has(trade.id);
         const expires = Date.parse(trade.expiresAt);
         const expired = expires <= now;
         const seconds = Math.max(Math.ceil((expires - now) / 1000), 0);
 
         const binary = isDigitTrade(trade) || trade.tradeType === 'DIGITAL';
-        const live = unrealisedProfit(trade, spot, market.precision);
-        if (!expired && !binary) atExpiry.current.set(trade.id, live);
 
-        // Continuous: frozen at expiry. Binary: nothing, until it settles.
-        const profit = binary
-          ? expired
-            ? null
-            : live
+        // Open and running: the figure it would pay if it closed on this tick.
+        // Open and past expiry: nothing — the server is deciding it.
+        const profit = closed
+          ? (trade.profit ?? 0)
           : expired
-            ? (atExpiry.current.get(trade.id) ?? live)
-            : live;
+            ? null
+            : unrealisedProfit(trade, spot, market.precision);
 
         const up = profit !== null && profit >= 0;
         const sell = trade.direction === 'SELL';
 
-        // Elapsed time, nothing more. Deliberately not tinted by profit: a bar
-        // filling green would read as progress towards winning, which it is not.
         const span = Math.max(trade.durationSec * 1000, 1);
-        const gone = Math.min(Math.max(1 - (expires - now) / span, 0), 1);
+        const gone = closed ? 1 : Math.min(Math.max(1 - (expires - now) / span, 0), 1);
+
+        const shownPrice = closed ? (trade.exitPrice ?? 0) : spot;
 
         return (
-          <article className="ct-card" key={trade.id}>
-            <h3 className="ct-title">Current trade</h3>
+          <article className={'ct-card' + (closed ? ' ct-closed' : '')} key={trade.id}>
+            <h3 className="ct-title">{closed ? 'Trade closed' : 'Current trade'}</h3>
 
             <dl className="ct-rows">
               <div>
-                <dt>Current trade</dt>
+                <dt>{closed ? 'Trade' : 'Current trade'}</dt>
                 <dd>
                   <b className={sell ? 'down' : 'up'}>{pickOf(trade)}</b>{' '}
                   <span className="ct-mkt">{market.name}</span>
@@ -122,11 +115,14 @@ export function OpenPositions({ compact = false }: { compact?: boolean } = {}): 
                 <dd className="tnum">{fmtPrice(trade.entryPrice, market.precision)}</dd>
               </div>
               <div>
-                <dt>{binary && trade.tradeType !== 'DIGITAL' ? 'Price now · digit' : 'Price now'}</dt>
+                <dt>
+                  {closed ? 'Closed at' : 'Price now'}
+                  {binary && trade.tradeType !== 'DIGITAL' ? ' · digit' : ''}
+                </dt>
                 <dd className="tnum">
-                  {spot > 0 ? fmtPrice(spot, market.precision) : '—'}
-                  {binary && spot > 0 && trade.tradeType !== 'DIGITAL' && (
-                    <> · <b>{lastDigit(spot, market.precision)}</b></>
+                  {shownPrice > 0 ? fmtPrice(shownPrice, market.precision) : '—'}
+                  {binary && shownPrice > 0 && trade.tradeType !== 'DIGITAL' && (
+                    <> · <b>{lastDigit(shownPrice, market.precision)}</b></>
                   )}
                 </dd>
               </div>
@@ -134,14 +130,16 @@ export function OpenPositions({ compact = false }: { compact?: boolean } = {}): 
                 <dt>Invested</dt>
                 <dd className="tnum">{usd(toUsd(trade.stake))}</dd>
               </div>
+              {!closed && (
+                <div>
+                  <dt>Auto close</dt>
+                  <dd className={'tnum ct-clock' + (expired ? ' done' : '')}>
+                    {expired ? 'now' : seconds + 's'}
+                  </dd>
+                </div>
+              )}
               <div>
-                <dt>Auto close</dt>
-                <dd className={'tnum ct-clock' + (expired ? ' done' : '')}>
-                  {expired ? 'now' : seconds + 's'}
-                </dd>
-              </div>
-              <div>
-                <dt>Live P&amp;L</dt>
+                <dt>{closed ? 'Closed P&L' : 'Live P&L'}</dt>
                 <dd className={'tnum ' + (profit === null ? 'ct-pending' : up ? 'up' : 'down')}>
                   {profit === null
                     ? 'settling'
@@ -149,17 +147,26 @@ export function OpenPositions({ compact = false }: { compact?: boolean } = {}): 
                 </dd>
               </div>
               <div>
-                <dt>Est. return</dt>
+                <dt>{closed ? 'Returned' : 'Est. return'}</dt>
                 <dd className={'tnum ' + (profit === null ? 'ct-pending' : up ? 'up' : 'down')}>
                   {profit === null ? '—' : usd(toUsd(Math.max(trade.stake + profit, 0)))}
                 </dd>
               </div>
             </dl>
 
-            <div className={'ct-bar' + (expired ? ' settling' : up ? ' up' : ' down')}>
+            <div
+              className={
+                'ct-bar' +
+                (closed ? (up ? ' up' : ' down') : expired ? ' settling' : up ? ' up' : ' down')
+              }
+            >
               <span className="ct-fill" style={{ width: (gone * 100).toFixed(2) + '%' }} />
               <span className="ct-bar-text">
-                {expired ? 'SETTLING TRADE' : 'PROCESSING TRADE (' + seconds + 'S)'}
+                {closed
+                  ? 'CLOSED ' + (up ? '+' : '−') + usd(toUsd(Math.abs(profit ?? 0)))
+                  : expired
+                    ? 'SETTLING TRADE'
+                    : 'PROCESSING TRADE (' + seconds + 'S)'}
               </span>
             </div>
           </article>

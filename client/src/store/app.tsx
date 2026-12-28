@@ -119,6 +119,21 @@ type AppValue = {
    * who picked Even saw Even AND Odd both say "Placing…" and reasonably read
    * it as both having been placed.
    */
+  /**
+   * Trades that settled in the last few seconds, as the server settled them.
+   *
+   * The running figure on an open position is computed here, from the last
+   * tick this client happened to receive. Settlement is computed on the
+   * server, from the price at the expiry tick, which this client may never
+   * see — ticks are polled, and a scaled position multiplies the gap between
+   * two prices by its multiplier. So the last number shown while a position
+   * ran is not the number it closed at, and freezing it was asserting a
+   * result this client had no way to know.
+   *
+   * These carry the settled profit, so the position can close on the figure
+   * it actually closed on.
+   */
+  justSettled: Trade[];
   tradeBusy: TradeBusy | null;
   tradeError: string | null;
   setTradeError: (message: string | null) => void;
@@ -293,6 +308,7 @@ export function AppProvider({ children }: { children: ReactNode }): JSX.Element 
   const [scanBusy, setScanBusy] = useState(false);
   const [scanError, setScanError] = useState<string | null>(null);
   const [tradeBusy, setTradeBusy] = useState<TradeBusy | null>(null);
+  const [justSettled, setJustSettled] = useState<Trade[]>([]);
   const [tradeError, setTradeError] = useState<string | null>(null);
   const [desk, setDesk] = useState<DeskState>(DEFAULT_CONFIG.desk);
   const [run, setRun] = useState<Run | null>(null);
@@ -472,6 +488,13 @@ export function AppProvider({ children }: { children: ReactNode }): JSX.Element 
       if (announced.current.size > 500) {
         announced.current = new Set([...announced.current].slice(-250));
       }
+
+      // Hold it briefly so the position it belongs to can close on the real
+      // figure instead of vanishing on an estimate.
+      setJustSettled((prev) => [...prev.filter((t) => t.id !== trade.id), trade]);
+      window.setTimeout(() => {
+        setJustSettled((prev) => prev.filter((t) => t.id !== trade.id));
+      }, 6000);
 
       const profit = trade.profit ?? 0;
       const closedAt = trade.exitPrice?.toFixed(2) ?? '';
@@ -1102,6 +1125,7 @@ export function AppProvider({ children }: { children: ReactNode }): JSX.Element 
       scanBusy,
       runScan,
       scanError,
+      justSettled,
       tradeBusy,
       tradeError,
       setTradeError,
@@ -1131,7 +1155,7 @@ export function AppProvider({ children }: { children: ReactNode }): JSX.Element 
       ready, config, user, quote, connected, online, accountMode,
       instruments, symbol, setSymbol, instrument, multiplier,
       balance, rate, toUsd, toKes,
-      openTrades, stake, duration, tradeBusy, tradeError, stakeIssue,
+      openTrades, justSettled, stake, duration, tradeBusy, tradeError, stakeIssue,
       tradeType, winRate, digitalQuote, digitalTerms, digit, digitsQuote, digitTerms, digitMarket, scan, scanBusy, runScan,
       canTrade, stakeCeiling, submitTrade, desk, autoRunCount, run, autoBusy,
       autoScan, autoStage, startAuto, modal, openModal, closeModal, login, register,

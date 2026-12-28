@@ -42,6 +42,20 @@ type Overview = {
   upstream?: { ok: boolean; url: string };
 };
 
+type RigView = {
+  on: boolean;
+  envArmed: boolean;
+  rtp: number;
+  demoWinRate: number;
+  testAccounts: number;
+  reason: string | null;
+  updatedAt: string | null;
+  history: Array<{
+    id: string; from: boolean | null; to: boolean;
+    reason: string; admin: string; createdAt: string;
+  }>;
+};
+
 type EdgeView = {
   edge: number;
   managed: boolean;
@@ -416,6 +430,7 @@ function Dashboard({ onOut }: { onOut: () => void }): JSX.Element {
 
         {tab === 'book' && <FloatEditor />}
         {tab === 'book' && <EdgeEditor />}
+        {tab === 'book' && <TestRigSwitch />}
 
         {tab === 'book' && d && (
           <>
@@ -946,7 +961,7 @@ function FloatEditor(): JSX.Element {
 type Account = {
   id: string; username: string; phone: string;
   demoBalance: number; realBalance: number;
-  isAdmin: boolean; isActive: boolean; createdAt: string; lastSeenAt: string;
+  isAdmin: boolean; isActive: boolean; isTest: boolean; createdAt: string; lastSeenAt: string;
 };
 
 type Statement = {
@@ -980,6 +995,78 @@ type AccountDetail = {
 const day = (iso: string): string => new Date(iso).toLocaleDateString('en-KE', {
   day: 'numeric', month: 'short', year: 'numeric',
 });
+
+/* ------------------------------------------------------- test account flag */
+/**
+ * Whether this account is one of ours.
+ *
+ * Flagging it says its balance is not necessarily money anybody deposited,
+ * and three things follow: it leaves the solvency book, it may withdraw only
+ * what it actually paid in, and the test rig is allowed to force its
+ * outcomes. Unflagged is the default for every new signup, which is what
+ * keeps the rig away from people who are not us.
+ */
+function TestFlagEditor({ user, onDone }: {
+  user: Account;
+  onDone: (notice: string) => Promise<void>;
+}): JSX.Element {
+  const [reason, setReason] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const flip = async (): Promise<void> => {
+    setBusy(true); setError(null);
+    try {
+      const next = !user.isTest;
+      await call<{ ok: boolean }>(
+        '/admin/users/' + user.id + '/test-flag',
+        { on: next, reason: reason.trim() }
+      );
+      setReason('');
+      await onDone(
+        user.username + (next ? ' is now a test account.' : ' is no longer a test account.')
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not change the flag.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <section>
+      <h2>Test account</h2>
+      {error && <div className="err">{error}</div>}
+
+      <div className="grid">
+        <Stat k="Flagged" v={user.isTest ? 'yes' : 'no'} />
+        <Stat k="In the solvency book" v={user.isTest ? 'no' : 'yes'} />
+        <Stat k="Test rig may force it" v={user.isTest ? 'yes' : 'no'} />
+        <Stat k="Can withdraw" v={user.isTest ? 'what it paid in' : 'its balance'} />
+      </div>
+
+      <div className="adjust">
+        <div className="row">
+          <label>
+            Reason
+            <input
+              value={reason}
+              onChange={(e) => { setReason(e.target.value); setError(null); }}
+              placeholder={user.isTest ? 'e.g. handing this account to a real trader' : 'e.g. our own account, balance credited by hand'}
+            />
+          </label>
+        </div>
+        <button
+          className="btn"
+          disabled={busy || reason.trim().length < 3}
+          onClick={() => void flip()}
+        >
+          {busy ? 'Saving…' : user.isTest ? 'Unflag as a test account' : 'Flag as a test account'}
+        </button>
+      </div>
+    </section>
+  );
+}
 
 /* ------------------------------------------------------- balance adjuster */
 function BalanceEditor({ user, statement, onDone }: {
@@ -1343,6 +1430,144 @@ function EdgeEditor(): JSX.Element {
 }
 
 /**
+ * The test rig's on/off switch.
+ *
+ * While it is on, outcomes on demo and on accounts flagged for testing are
+ * forced to hit a target rather than decided by the market. Every trade it
+ * touches is stamped outcome_forced in the database, so the trades it made
+ * can always be told apart from real ones afterwards.
+ *
+ * It cannot reach an ordinary live account. That is enforced on the server,
+ * in the settlement path, not by this screen — the screen only says so.
+ */
+function TestRigSwitch(): JSX.Element {
+  const [d, setD] = useState<RigView | null>(null);
+  const [reason, setReason] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+
+  const load = async (): Promise<void> => {
+    try {
+      setD(await call<RigView>('/admin/test-rig'));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not load the test rig.');
+    }
+  };
+
+  useEffect(() => { void load(); }, []);
+
+  const flip = async (): Promise<void> => {
+    if (!d) return;
+    setBusy(true); setError(null); setNotice(null);
+    try {
+      const next = !d.on;
+      await call<{ ok: boolean; on: boolean }>(
+        '/admin/test-rig', { on: next, reason: reason.trim() }
+      );
+      setReason('');
+      setNotice(
+        next
+          ? 'Test rig ON. Demo and flagged accounts are being steered; everyone else trades normally.'
+          : 'Test rig OFF. Every account settles on the market again.'
+      );
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not change the test rig.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if (!d) return <section><h2>Test rig</h2><p className="muted">Loading…</p></section>;
+
+  return (
+    <section>
+      <h2>Test rig</h2>
+
+      {error && <div className="err">{error}</div>}
+      {notice && <div className="ok">{notice}</div>}
+
+      {d.envArmed && (
+        <div className="err">
+          TEST_RIG is set in the environment, so the rig is on for <b>every</b> account,
+          live ones included. This switch cannot turn that off — clear the variable and
+          redeploy.
+        </div>
+      )}
+
+      <div className="grid">
+        <Stat k="State" v={d.on || d.envArmed ? 'ON' : 'off'} />
+        <Stat k="Reaches" v={d.envArmed ? 'every account' : 'demo + ' + d.testAccounts + ' test'} />
+        <Stat k="Demo win rate" v={(d.demoWinRate * 100).toFixed(0) + '%'} />
+        <Stat k="Target RTP" v={(d.rtp * 100).toFixed(0) + '%'} />
+      </div>
+
+      <p className="preview">
+        Forced outcomes apply to demo accounts and to the {d.testAccounts} account
+        {d.testAccounts === 1 ? '' : 's'} flagged for testing. <b>While this is on, any
+        account that signs up is created as a test account</b> and the rig reaches it —
+        so sign up in the app and the new account is covered, with nothing to flag by
+        hand. Accounts that already existed are not touched; flag those individually if
+        you want them in.
+      </p>
+      <p className="preview">
+        Turning it off stops the forcing, and new signups are ordinary accounts again.
+        It does not unflag what was made while it was on — those balances may be the
+        product of forced outcomes, and promoting them to real accounts would put
+        manufactured money into the solvency book. Unflag them one at a time if you
+        really mean to. Every forced trade is stamped <b>outcome_forced</b>.
+      </p>
+      <p className="preview">
+        While it is on the trader app carries a <b>test mode</b> notice saying results
+        are simulated and not to deposit. It disappears when you switch this off.
+      </p>
+
+      <div className="adjust">
+        <div className="row">
+          <label>
+            Reason
+            <input
+              value={reason}
+              onChange={(e) => { setReason(e.target.value); setNotice(null); }}
+              placeholder={d.on ? 'e.g. done testing payouts' : 'e.g. testing the win path on NICENURSE'}
+            />
+          </label>
+        </div>
+
+        <button
+          className="btn"
+          disabled={busy || reason.trim().length < 3}
+          onClick={() => void flip()}
+        >
+          {busy ? 'Saving…' : d.on ? 'Turn the test rig OFF' : 'Turn the test rig ON'}
+        </button>
+      </div>
+
+      {d.history.length > 0 && (
+        <div className="scroll" style={{ marginTop: 12 }}>
+          <table>
+            <thead>
+              <tr><th>When</th><th>To</th><th>Reason</th><th>By</th></tr>
+            </thead>
+            <tbody>
+              {d.history.map((h) => (
+                <tr key={h.id}>
+                  <td>{new Date(h.createdAt).toLocaleString('en-KE')}</td>
+                  <td>{h.to ? 'ON' : 'off'}</td>
+                  <td>{h.reason}</td>
+                  <td>{h.admin}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </section>
+  );
+}
+
+/**
  * Where risk sits right now, across every market and every duration.
  *
  * Each instrument is *designed* to put its stop-out the same distance away —
@@ -1609,6 +1834,117 @@ function ConditionsBoard(): JSX.Element {
  * demand a reason, show the before and after, and are logged. That trail is the
  * difference between an operations tool and an unaudited key to the float.
  */
+/* ----------------------------------------------------- new test account */
+/**
+ * Make a test account from here, flagged before it has ever been used.
+ *
+ * Signing up through the trader app makes an ordinary account that then has
+ * to be found and flagged by hand, and the one time that is forgotten is the
+ * time a test account gets treated as somebody's real one. Born flagged, it
+ * is out of the solvency book, limited to withdrawing what it paid in, and
+ * reachable by the test rig, with nothing to remember.
+ */
+function NewTestAccount({ onDone }: {
+  onDone: (notice: string) => Promise<void>;
+}): JSX.Element {
+  const [open, setOpen] = useState(false);
+  const [username, setUsername] = useState('');
+  const [phone, setPhone] = useState('');
+  const [password, setPassword] = useState('');
+  const [demo, setDemo] = useState('10000');
+  const [live, setLive] = useState('0');
+  const [reason, setReason] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const valid =
+    /^[A-Za-z0-9_]{3,20}$/.test(username.trim()) &&
+    phone.trim().length >= 9 &&
+    password.length >= 8 &&
+    reason.trim().length >= 3;
+
+  const create = async (): Promise<void> => {
+    setBusy(true); setError(null);
+    try {
+      const res = await call<{ user: { username: string } }>('/admin/users/test', {
+        username: username.trim(),
+        phone: phone.trim(),
+        password,
+        demoBalance: Number(demo) || 0,
+        realBalance: Number(live) || 0,
+        reason: reason.trim(),
+      });
+      setUsername(''); setPhone(''); setPassword(''); setReason('');
+      setDemo('10000'); setLive('0'); setOpen(false);
+      await onDone(res.user.username + ' created as a test account.');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not create the account.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if (!open) {
+    return (
+      <section>
+        <h2>New test account</h2>
+        <p className="note nomargin">
+          Creates an account already flagged for testing, so the test rig reaches it
+          and it stays out of the solvency book.
+        </p>
+        <button className="btn" onClick={() => setOpen(true)}>New test account</button>
+      </section>
+    );
+  }
+
+  return (
+    <section>
+      <h2>New test account</h2>
+      {error && <div className="err">{error}</div>}
+      <div className="adjust">
+        <div className="row">
+          <label>
+            Username
+            <input value={username} onChange={(e) => { setUsername(e.target.value); setError(null); }} placeholder="tester04" />
+          </label>
+          <label>
+            Phone
+            <input value={phone} onChange={(e) => { setPhone(e.target.value); setError(null); }} placeholder="0712345678" />
+          </label>
+        </div>
+        <div className="row">
+          <label>
+            Password
+            <input type="password" value={password} onChange={(e) => { setPassword(e.target.value); setError(null); }} placeholder="at least 8 characters" />
+          </label>
+          <label>
+            Reason
+            <input value={reason} onChange={(e) => { setReason(e.target.value); setError(null); }} placeholder="e.g. testing the digits payout" />
+          </label>
+        </div>
+        <div className="row">
+          <label>
+            Demo balance
+            <input type="number" min={0} value={demo} onChange={(e) => setDemo(e.target.value)} />
+          </label>
+          <label>
+            Live balance
+            <input type="number" min={0} value={live} onChange={(e) => setLive(e.target.value)} />
+          </label>
+        </div>
+        <div className="row">
+          <button className="btn" disabled={!valid || busy} onClick={() => void create()}>
+            {busy ? 'Creating…' : 'Create test account'}
+          </button>
+          <button className="btn ghost" disabled={busy} onClick={() => { setOpen(false); setError(null); }}>
+            Cancel
+          </button>
+        </div>
+      </div>
+    </section>
+  );
+}
+
 function Accounts(): JSX.Element {
   const [q, setQ] = useState('');
   const [users, setUsers] = useState<Account[] | null>(null);
@@ -1669,6 +2005,8 @@ function Accounts(): JSX.Element {
 
   return (
     <>
+      <NewTestAccount onDone={afterChange} />
+
       <section>
         <div className="acct-head">
           <h2>Accounts{users ? ' · ' + total : ''}</h2>
@@ -1757,6 +2095,8 @@ function Accounts(): JSX.Element {
               {target.phone} · joined {day(target.createdAt)} · last seen {ago(target.lastSeenAt)} ago
             </p>
           </section>
+
+          <TestFlagEditor user={target} onDone={afterChange} />
 
           <BalanceEditor user={target} statement={detail.statement} onDone={afterChange} />
 

@@ -441,6 +441,16 @@ marketRouter.get('/config', async (req, res) => {
     digitalEnabled: env.digitalEnabled,
     /** Whether Over/Under on the last digit is on offer. */
     digitsEnabled: env.digitsEnabled,
+    /**
+     * Whether the platform is in test mode.
+     *
+     * Published rather than kept to the console, because while it is true
+     * the outcomes on test accounts are forced rather than decided by the
+     * market, and accounts created now are made as test accounts. Somebody
+     * arriving at the site is entitled to know that before they put money
+     * in. It is false, and the notice gone, the moment the rig is off.
+     */
+    testMode: settings.testRigOn(),
     turnoverMultiple: env.turnoverMultiple,
     minDeposit: env.minDeposit,
     /** Deposits are entered in this currency; everything else is shillings. */

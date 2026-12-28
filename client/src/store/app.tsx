@@ -166,6 +166,7 @@ const DEFAULT_CONFIG: PlatformConfig = {
   // offer a product the backend would refuse.
   digitalEnabled: false,
   digitsEnabled: false,
+  testMode: false,
   turnoverMultiple: 11.7,
   symbol: 'FPX100',
   symbolName: 'Volatility 100 Index',

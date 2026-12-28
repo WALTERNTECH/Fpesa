@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { env } from '../env.js';
 import { db, pgErrorCode } from '../lib/db.js';
-import { normalisePhone, requireAuth } from '../lib/auth.js';
+import { hashPassword, normalisePhone, requireAuth } from '../lib/auth.js';
 import { startFloatTopUp, WalletError } from '../services/wallet.js';
 import { notifyBalance, notifyEdgeChanged, notifyFloatChanged } from './internal.routes.js';
 import { exposureGuard } from '../services/exposure.js';
@@ -715,6 +715,109 @@ adminRouter.post('/edge', async (req, res) => {
 });
 
 /**
+ * The test rig's on/off switch.
+ *
+ * ## What it can and cannot reach
+ *
+ * Armed from here, the rig forces outcomes on demo accounts and on accounts
+ * flagged is_test. It does not touch anybody else. A real account that is not
+ * flagged belongs to a member of the public who deposited real money through
+ * M-Pesa, and their trades settle on the closing digit whatever this says —
+ * the guard is in the settlement path, in test-rig.ts, not in this route.
+ *
+ * That boundary is why this is allowed to be a button. Repricing the product
+ * is one thing; deciding whether a stranger's trade wins is another, and no
+ * console control should be able to do the second.
+ *
+ * TEST_RIG=true in the environment is unchanged and still covers everything.
+ * It is a property of the deployment rather than a click, and a deployment
+ * that sets it is one nobody's real money is on.
+ */
+adminRouter.get('/test-rig', async (_req, res) => {
+  const [setting, history] = await Promise.all([
+    db.from('platform_settings').select('value, reason, updated_at')
+      .eq('key', 'test_rig').maybeSingle(),
+    db.from('platform_settings_log')
+      .select('id, old_value, new_value, reason, created_at, admin_id')
+      .eq('key', 'test_rig').order('created_at', { ascending: false }).limit(20),
+  ]);
+
+  const rows = (history.data ?? []) as Array<Record<string, unknown>>;
+  const ids = [...new Set(rows.map((r) => String(r.admin_id)))];
+  const { data: people } = ids.length
+    ? await db.from('users').select('id, username').in('id', ids)
+    : { data: [] as Array<{ id: string; username: string }> };
+  const nameOf = new Map(
+    ((people ?? []) as Array<{ id: string; username: string }>).map((p) => [p.id, p.username])
+  );
+
+  const { count: testAccounts } = await db
+    .from('users').select('id', { count: 'exact', head: true }).eq('is_test', true);
+
+  const s = setting.data as Record<string, unknown> | null;
+  res.json({
+    on: s ? Number(s.value) === 1 : false,
+    /** Set in the environment, which covers every account and cannot be undone here. */
+    envArmed: env.testRig.enabled,
+    rtp: env.testRig.rtp,
+    demoWinRate: env.testRig.demoWinRate,
+    /** How many accounts the switch can actually reach, besides demo. */
+    testAccounts: testAccounts ?? 0,
+    reason: s ? s.reason : null,
+    updatedAt: s ? s.updated_at : null,
+    history: rows.map((r) => ({
+      id: r.id,
+      from: r.old_value === null ? null : Number(r.old_value) === 1,
+      to: Number(r.new_value) === 1,
+      reason: r.reason,
+      admin: nameOf.get(String(r.admin_id)) ?? '—',
+      createdAt: r.created_at,
+    })),
+  });
+});
+
+adminRouter.post('/test-rig', async (req, res) => {
+  const body = req.body as { on?: unknown; reason?: unknown };
+  const on = body.on === true || body.on === 'true';
+  const reason = String(body.reason ?? '').trim();
+
+  if (reason.length < 3) {
+    res.status(400).json({
+      error: 'REASON_REQUIRED',
+      message: 'Give a reason — it is stored against the change.',
+    });
+    return;
+  }
+
+  const { data, error } = await db.rpc('fpesa_set_test_rig', {
+    p_admin: req.user!.id,
+    p_on: on,
+    p_reason: reason,
+  });
+
+  if (error) {
+    if (pgErrorCode(error.message) === 'REASON_REQUIRED') {
+      res.status(400).json({ error: 'REASON_REQUIRED', message: 'Give a reason.' });
+      return;
+    }
+    console.error('[admin] test rig update failed:', error.message);
+    res.status(500).json({ error: 'RIG_FAILED', message: 'Could not change the test rig.' });
+    return;
+  }
+
+  const result = data as { previous: number | null; value: number };
+  console.log(
+    '[admin] ' + req.user!.username + ' turned the test rig ' + (on ? 'ON' : 'OFF') +
+    ' (demo and flagged accounts only): ' + reason
+  );
+
+  // Same cache the edge lives in, so the same nudge re-reads it.
+  await notifyEdgeChanged();
+
+  res.json({ ok: true, previous: result.previous === null ? null : result.previous === 1, on });
+});
+
+/**
  * Promo codes: a reduced spread, handed out, redeemed by a trader.
  *
  * What a code is really selling is a win rate, so the listing says so in those
@@ -842,7 +945,7 @@ adminRouter.get('/users', async (req, res) => {
   let query = db
     .from('users')
     .select(
-      'id, username, phone, demo_balance, real_balance, is_admin, is_active, created_at, last_seen_at',
+      'id, username, phone, demo_balance, real_balance, is_admin, is_active, is_test, created_at, last_seen_at',
       { count: 'exact' }
     )
     .order('created_at', { ascending: false })
@@ -870,6 +973,7 @@ adminRouter.get('/users', async (req, res) => {
       realBalance: Number(u.real_balance),
       isAdmin: Boolean(u.is_admin),
       isActive: Boolean(u.is_active),
+      isTest: Boolean(u.is_test),
       createdAt: u.created_at,
       lastSeenAt: u.last_seen_at,
     })),
@@ -880,7 +984,7 @@ adminRouter.get('/users', async (req, res) => {
 adminRouter.get('/users/:id', async (req, res) => {
   const [userRes, txRes, adjRes, stmtRes, ovRes] = await Promise.all([
     db.from('users')
-      .select('id, username, phone, demo_balance, real_balance, is_admin, is_active, created_at, last_seen_at')
+      .select('id, username, phone, demo_balance, real_balance, is_admin, is_active, is_test, created_at, last_seen_at')
       .eq('id', req.params.id)
       .maybeSingle(),
     db.from('transactions')
@@ -916,6 +1020,7 @@ adminRouter.get('/users/:id', async (req, res) => {
       realBalance: Number(u.real_balance),
       isAdmin: Boolean(u.is_admin),
       isActive: Boolean(u.is_active),
+      isTest: Boolean(u.is_test),
       createdAt: u.created_at,
       lastSeenAt: u.last_seen_at,
     },
@@ -1028,6 +1133,155 @@ adminRouter.post('/users/:id/balance', async (req, res) => {
  * above and its own audit trail. Letting a displayed balance drift away from
  * the one a trader can stake would be a bug with someone's money in it.
  */
+/**
+ * Make a test account, flagged from the moment it exists.
+ *
+ * Testing needs fresh accounts constantly — a password gets forgotten, a
+ * balance ends up in a state worth starting over from — and signing up
+ * through the trader app produces an ordinary account that then has to be
+ * found and flagged by hand. Skipping that step once is all it takes for a
+ * test account to be treated as a real one, or for the rig to be widened
+ * until it covers people it should not.
+ *
+ * So the console makes them directly, flagged, with a balance already on
+ * them. Being born flagged means it is out of the solvency book, limited to
+ * withdrawing what it paid in, and reachable by the test rig, without
+ * anybody having to remember anything.
+ */
+adminRouter.post('/users/test', async (req, res) => {
+  const body = req.body as Record<string, unknown>;
+  const username = String(body.username ?? '').trim();
+  const password = String(body.password ?? '');
+  const reason = String(body.reason ?? '').trim();
+  const demoBalance = Number(body.demoBalance ?? 0);
+  const realBalance = Number(body.realBalance ?? 0);
+
+  if (!/^[A-Za-z0-9_]{3,20}$/.test(username)) {
+    res.status(400).json({
+      error: 'INVALID_USERNAME',
+      message: 'Username: 3 to 20 letters, numbers or underscores.',
+    });
+    return;
+  }
+  if (password.length < 8) {
+    res.status(400).json({ error: 'WEAK_PASSWORD', message: 'Use at least 8 characters.' });
+    return;
+  }
+  if (reason.length < 3) {
+    res.status(400).json({ error: 'REASON_REQUIRED', message: 'Give a reason.' });
+    return;
+  }
+  for (const [what, v] of [['demo', demoBalance], ['live', realBalance]] as const) {
+    if (!Number.isFinite(v) || v < 0 || v > 10_000_000) {
+      res.status(400).json({
+        error: 'INVALID_AMOUNT',
+        message: 'The ' + what + ' balance must be between 0 and 10,000,000.',
+      });
+      return;
+    }
+  }
+
+  const phone = normalisePhone(String(body.phone ?? ''));
+  if (!phone) {
+    res.status(400).json({ error: 'INVALID_PHONE', message: 'Enter a Kenyan phone number.' });
+    return;
+  }
+
+  const { data: clash } = await db
+    .from('users').select('id').or('username.eq.' + username + ',phone.eq.' + phone)
+    .limit(1).maybeSingle();
+  if (clash) {
+    res.status(409).json({
+      error: 'TAKEN',
+      message: 'That username or phone number already has an account.',
+    });
+    return;
+  }
+
+  const { data, error } = await db
+    .from('users')
+    .insert({
+      username,
+      phone,
+      password_hash: await hashPassword(password),
+      demo_balance: demoBalance,
+      real_balance: realBalance,
+      is_test: true,
+    })
+    .select('id, username, phone, demo_balance, real_balance')
+    .single();
+
+  if (error || !data) {
+    console.error('[admin] test account create failed:', error?.message);
+    res.status(500).json({ error: 'CREATE_FAILED', message: 'Could not create the account.' });
+    return;
+  }
+
+  const row = data as Record<string, unknown>;
+  console.log(
+    '[admin] ' + req.user!.username + ' created test account ' + username + ': ' + reason
+  );
+
+  res.status(201).json({
+    ok: true,
+    user: {
+      id: row.id,
+      username: row.username,
+      phone: row.phone,
+      demoBalance: Number(row.demo_balance),
+      realBalance: Number(row.real_balance),
+      isTest: true,
+    },
+  });
+});
+
+/**
+ * Mark an account as one of ours, or stop marking it.
+ *
+ * A flagged account is a testing account: it is kept out of the solvency
+ * book, it may only withdraw what it actually paid in, and the test rig is
+ * allowed to force its outcomes. All three follow from one fact — its
+ * balance is not necessarily money anybody deposited.
+ *
+ * This is the control that decides what the test rig switch can reach, which
+ * is why it is a logged, reasoned action per account rather than a blanket
+ * setting. An account nobody has flagged is treated as belonging to a member
+ * of the public, so every new signup is outside the rig by default and stays
+ * that way unless somebody deliberately says otherwise.
+ */
+adminRouter.post('/users/:id/test-flag', async (req, res) => {
+  const body = req.body as { on?: unknown; reason?: unknown };
+  const on = body.on === true || body.on === 'true';
+  const reason = String(body.reason ?? '').trim();
+
+  if (reason.length < 3) {
+    res.status(400).json({ error: 'REASON_REQUIRED', message: 'Give a reason.' });
+    return;
+  }
+
+  const { data: before } = await db
+    .from('users').select('username, is_test').eq('id', req.params.id).maybeSingle();
+  if (!before) {
+    res.status(404).json({ error: 'NOT_FOUND', message: 'No such account.' });
+    return;
+  }
+
+  const { error } = await db.from('users').update({ is_test: on }).eq('id', req.params.id);
+  if (error) {
+    console.error('[admin] test flag failed:', error.message);
+    res.status(500).json({ error: 'FLAG_FAILED', message: 'Could not change the flag.' });
+    return;
+  }
+
+  const who = (before as { username: string }).username;
+  console.log(
+    '[admin] ' + req.user!.username + ' ' + (on ? 'flagged' : 'unflagged') +
+    ' ' + who + ' as a test account: ' + reason
+  );
+
+  res.json({ ok: true, username: who, isTest: on });
+});
+
 adminRouter.post('/users/:id/statement', async (req, res) => {
   const body = req.body as Record<string, unknown>;
   const reason = String(body.reason ?? '').trim();

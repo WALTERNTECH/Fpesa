@@ -314,6 +314,8 @@ export type PlatformConfig = {
   digitalEnabled: boolean;
   /** Whether Over/Under on the last digit is on offer. */
   digitsEnabled: boolean;
+  /** True while outcomes on test accounts are forced rather than settled by the market. */
+  testMode?: boolean;
   turnoverMultiple: number;
   symbol: string;
   symbolName: string;

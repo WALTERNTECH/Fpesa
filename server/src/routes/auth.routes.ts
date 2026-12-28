@@ -13,6 +13,7 @@ import {
   verifyPassword,
 } from '../lib/auth.js';
 import { toKes, usdKes } from '../services/fx.js';
+import { settings } from '../services/settings.js';
 import { sendWelcome } from '../services/mailer.js';
 
 export const authRouter = Router();
@@ -132,6 +133,21 @@ authRouter.post('/register', attemptLimiter, async (req, res) => {
       password_hash: passwordHash,
       demo_balance: demoBalance,
       real_balance: 0,
+      // An account created while the test rig is armed is a test account,
+      // and carries that for the rest of its life unless somebody clears it
+      // in the console.
+      //
+      // This is how the rig reaches accounts made for testing without it
+      // having to reach everybody. The operator signs up through the app the
+      // same way a trader would, so there is no step to forget and no need
+      // to widen the rig to accounts that already existed — those were made
+      // before any of this was switched on and are left alone.
+      //
+      // Read once, at insert. Turning the rig off later does not unflag what
+      // was made while it was on: that account's balance may already be the
+      // product of forced outcomes, and quietly promoting it to a real one
+      // would put manufactured money into the solvency book.
+      is_test: settings.testRigOn(),
     })
     .select('id, username, phone, demo_balance, real_balance, is_admin, is_active, turnover_required, turnover_progress')
     .single();

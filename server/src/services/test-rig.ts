@@ -1,5 +1,6 @@
 import { db } from '../lib/db.js';
 import { env } from '../env.js';
+import { settings } from './settings.js';
 
 /**
  * The test outcome rig.
@@ -48,6 +49,8 @@ type Settling = {
   winProfit: number;
   tradeType: string;
   accountMode: string;
+  /** Whether the account is flagged for testing. Gates the console switch. */
+  isTest: boolean;
 };
 
 /** Win rates set per account, overriding the RTP target for those accounts. */
@@ -82,8 +85,23 @@ class TestRig {
   /** Per-account tally, so a target win rate is steered rather than hoped for. */
   private tally = new Map<string, { trades: number; wins: number }>();
 
+  /**
+   * Armed by the deploy, by the console, or not at all.
+   *
+   * The two are not equivalent and decide() treats them differently. The
+   * environment variable is a property of the whole deployment: somebody
+   * chose it before the service booted, and on a deployment that exists only
+   * to be tested it may legitimately cover every account. The console switch
+   * is a button on a running platform that is taking real deposits, so it
+   * reaches demo and accounts flagged is_test and nothing else.
+   */
   get armed(): boolean {
-    return env.testRig.enabled;
+    return env.testRig.enabled || settings.testRigOn();
+  }
+
+  /** True when the console turned it on rather than the deploy. */
+  get armedFromConsole(): boolean {
+    return !env.testRig.enabled && settings.testRigOn();
   }
 
   /**
@@ -243,6 +261,16 @@ class TestRig {
       const name = row.username.toLowerCase();
       const demo = row.accountMode === 'demo';
 
+      // The console switch does not reach an ordinary live account.
+      //
+      // Demo is play money and a flagged account is one the operator made to
+      // test with; forcing either changes nobody's real balance. A real
+      // account that is not flagged belongs to a member of the public who
+      // deposited actual money, and no button in the console may decide
+      // whether their trade wins. For them the rig stands down and the
+      // closing digit settles the ticket, exactly as if it were disarmed.
+      if (this.armedFromConsole && !demo && !row.isTest) return null;
+
       // Demo is play money: nothing is paid out and nothing is retained, so
       // return-to-player has no meaning there. It gets its own win rate, and
       // stays out of the RTP ledger entirely — steering it by a 40% RTP was
@@ -308,7 +336,7 @@ class TestRig {
   private async load(tradeId: string): Promise<Settling | null> {
     const { data, error } = await db
       .from('trades')
-      .select('user_id, stake, max_profit, trade_type, account_mode, users!inner(username)')
+      .select('user_id, stake, max_profit, trade_type, account_mode, users!inner(username, is_test)')
       .eq('id', tradeId)
       .maybeSingle();
 
@@ -323,7 +351,9 @@ class TestRig {
       max_profit: string | number | null;
       trade_type: string;
       account_mode: string;
-      users: { username: string } | { username: string }[];
+      users:
+        | { username: string; is_test: boolean | null }
+        | Array<{ username: string; is_test: boolean | null }>;
     };
     const user = Array.isArray(row.users) ? row.users[0] : row.users;
 
@@ -334,6 +364,7 @@ class TestRig {
       winProfit: Number(row.max_profit ?? 0),
       tradeType: row.trade_type,
       accountMode: row.account_mode,
+      isTest: Boolean(user?.is_test),
     };
   }
 }

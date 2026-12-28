@@ -24,7 +24,19 @@ import { isDigitTrade, lastDigit, unrealisedProfit } from '../lib/pnl';
  * outcome is genuinely not known yet, and the only honest thing on screen is
  * that it is settling.
  */
-export function OpenPositions(): JSX.Element | null {
+type Props = {
+  /**
+   * The chart screen's variant: no header, tighter rows.
+   *
+   * It is the same component rather than a second one because the rules about
+   * when a binary ticket may show a figure are subtle and were got wrong once
+   * already. A separate compact implementation would be a second place for
+   * them to drift.
+   */
+  compact?: boolean;
+};
+
+export function OpenPositions({ compact = false }: Props = {}): JSX.Element | null {
   const { openTrades, symbol, instruments, config, toUsd } = useApp();
   const { price } = useTick();
   const [now, setNow] = useState(() => Date.now());
@@ -58,11 +70,13 @@ export function OpenPositions(): JSX.Element | null {
   };
 
   return (
-    <div className="mt-pane">
-      <div className="pos-bar">
-        <span>Positions</span>
-        <span className="tnum">{openTrades.length}</span>
-      </div>
+    <div className={'mt-pane' + (compact ? ' pos-inline' : '')}>
+      {!compact && (
+        <div className="pos-bar">
+          <span>Positions</span>
+          <span className="tnum">{openTrades.length}</span>
+        </div>
+      )}
 
       {openTrades.map((trade) => {
         const market = marketOf(trade.symbol);
@@ -99,6 +113,11 @@ export function OpenPositions(): JSX.Element | null {
 
         const winning = profit !== null && profit > 0;
 
+        // How far through its life the position is. Derived from the clock
+        // alone — it is elapsed time, not a claim about the outcome.
+        const span = Math.max(trade.durationSec * 1000, 1);
+        const gone = Math.min(Math.max(1 - (expires - now) / span, 0), 1);
+
         return (
           <article className="pos-row" key={trade.id}>
             <div className="pos-main">
@@ -110,7 +129,8 @@ export function OpenPositions(): JSX.Element | null {
                 <span className="pos-len">{durationLabel(trade.durationSec)}</span>
               </div>
               <div className="pos-prices tnum">
-                {fmtPrice(trade.entryPrice)} → {spot > 0 ? fmtPrice(spot) : '—'}
+                {fmtPrice(trade.entryPrice, market.precision)} →{' '}
+                {spot > 0 ? fmtPrice(spot, market.precision) : '—'}
                 {binary && spot > 0 && trade.tradeType !== 'DIGITAL' && (
                   <> · {lastDigit(spot, market.precision)}</>
                 )}
@@ -129,6 +149,12 @@ export function OpenPositions(): JSX.Element | null {
                 {expired ? '0s' : seconds + 's'}
               </span>
             </div>
+            <span
+              className={'pos-prog' + (expired ? ' done' : '')}
+              aria-hidden="true"
+            >
+              <i style={{ width: (gone * 100).toFixed(2) + '%' }} />
+            </span>
           </article>
         );
       })}

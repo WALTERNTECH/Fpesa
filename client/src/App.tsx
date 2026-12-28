@@ -33,7 +33,7 @@ export function App(): JSX.Element {
 
   return (
     <div className="shell">
-      <TopBar onMenu={() => setDrawer(true)} onGo={setScreen} />
+      <TopBar onMenu={() => setDrawer(true)} />
 
       <main className="shell-body">
         {screen === 'quotes' && <QuotesScreen onGo={setScreen} />}

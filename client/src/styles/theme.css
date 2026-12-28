@@ -4175,6 +4175,10 @@ body { background: var(--white); }
   display: inline-flex;
   align-items: center;
   gap: 7px;
+  /* Shrinks only when a very long balance would otherwise push the bar off
+     the screen; at ordinary balances there is slack and it never does. */
+  flex: 0 1 auto;
+  min-width: 0;
   height: 36px;
   margin-left: 2px;
   padding: 0 8px 0 7px;
@@ -4193,6 +4197,9 @@ body { background: var(--white); }
   font-size: 15px;
   font-weight: 700;
   letter-spacing: -0.01em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .tb-acct svg { color: var(--muted); }
@@ -4221,3 +4228,111 @@ body { background: var(--white); }
 
 .tb-flag .f-a { top: 4px; }
 .tb-flag .f-b { top: 9px; }
+
+/* ------------------------------------------------- top bar: deposit / withdraw
+ *
+ * The pair sits between the flexible gap and the account chip, so it is pinned
+ * to the balance rather than floating in the middle of the bar — money in,
+ * money out, and the number they act on, read as one group.
+ *
+ * Sized to fit beside the balance on a 375px phone with the labels showing:
+ * menu 40 + deposit 70 + withdraw 78 + account 135 leaves about 40px of gap.
+ * Below 360px the labels are hidden and the arrows stand alone, which is the
+ * only width where the full pair would collide with a long balance.
+ */
+.tb-cash {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+
+.tb-pay {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 34px;
+  padding: 0 12px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+  white-space: nowrap;
+  cursor: pointer;
+  flex: none;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* Money in is the ordinary action, so it is the only solid control up here. */
+.tb-pay.dep {
+  background: var(--blue);
+  border-color: var(--blue);
+  color: #fff;
+}
+.tb-pay.dep:active { background: var(--blue-press); border-color: var(--blue-press); }
+
+/* Money out is occasional: outlined, so it reads as available without
+   competing with the deposit beside it. */
+.tb-pay.wdr {
+  background: transparent;
+  border-color: var(--line);
+  color: var(--ink-2);
+}
+.tb-pay.wdr:active { background: var(--surface-2); }
+
+.tb-pay svg { flex: none; }
+
+@media (max-width: 359px) {
+  .tb-lbl { display: none; }
+  .tb-pay { padding: 0; width: 34px; justify-content: center; }
+}
+
+/* ------------------------------------------- running position, on the chart
+ *
+ * The same rows as the Trade tab, inlined under the chart on the screen the
+ * position was opened from. Before this a trader placed a position here and
+ * then watched an unchanged chart until a result toast told them it was over;
+ * the position was running the whole time, two tabs away.
+ *
+ * It takes no space when nothing is open — the component renders null — so
+ * the idle layout is exactly as it was.
+ */
+.mt-pane.pos-inline {
+  margin: 8px 0 0;
+  border-radius: var(--r-lg);
+  overflow: hidden;
+}
+
+.mt-pane.pos-inline .pos-row {
+  padding-top: 7px;
+  padding-bottom: 7px;
+}
+
+/* Elapsed time, nothing more: it says the position is live and how far through
+   it is. It is deliberately not coloured by profit — a bar that filled green
+   would read as progress towards winning, which it is not. */
+.pos-row { position: relative; }
+
+.pos-prog {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 2px;
+  background: var(--surface-2);
+  overflow: hidden;
+}
+
+.pos-prog i {
+  display: block;
+  height: 100%;
+  background: var(--blue);
+  transition: width 200ms linear;
+}
+
+/* Past expiry the outcome is with the server; the bar stops claiming to move. */
+.pos-prog.done i { background: var(--muted); transition: none; }
+

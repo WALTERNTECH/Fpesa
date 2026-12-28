@@ -1,4 +1,5 @@
 import { useApp, useTick } from '../store/app';
+import { OpenPositions } from '../components/OpenPositions';
 import { PriceChart } from '../components/PriceChart';
 import { TradeTicket } from '../components/TradeTicket';
 import { DigitTicker } from '../components/DigitTicker';
@@ -47,6 +48,11 @@ export function ChartScreen({ onGo }: Props): JSX.Element {
       </button>
 
       <PriceChart />
+
+      {/* The position, running, on the screen it was opened from. It used to
+          live only on the Trade tab, so a trader placed a position here and
+          then watched a chart with nothing on it until a result toast. */}
+      <OpenPositions compact />
 
       {/* The digits, directly above the buttons that settle against them. */}
       <DigitTicker />

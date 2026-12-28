@@ -51,6 +51,8 @@ type Settling = {
   accountMode: string;
   /** Whether the account is flagged for testing. Gates the console switch. */
   isTest: boolean;
+  /** Win rate set on the account itself, or null to use the RTP target. */
+  winRate: number | null;
 };
 
 /** Win rates set per account, overriding the RTP target for those accounts. */
@@ -111,17 +113,23 @@ class TestRig {
    * balance and its open positions all stop counting, it is not measured
    * against the book's headroom when it opens a position, and its withdrawals
    * are capped at the payout wallet instead. That is right for play money and
-   * badly wrong for a customer, so the flag is derived here rather than set by
-   * hand: the accounts named in TEST_RIG_ACCOUNTS carry it, and everyone else
-   * has it cleared on every boot.
+   * badly wrong for a customer, so it used to be derived here: the accounts
+   * named in TEST_RIG_ACCOUNTS carried the flag and everyone else had it
+   * cleared on every boot.
    *
-   * Disarming the rig therefore restores the book on its own. Unset TEST_RIG
-   * and the next boot clears every flag, because an account left outside the
-   * solvency guard by a forgotten setting is exactly the failure that guard
-   * exists to prevent, and nothing would have complained.
+   * It cannot clear any more. The flag is now set deliberately — from the
+   * console, with a reason and an audit entry, or at signup while the rig is
+   * armed — and clearing on boot would silently undo all of that, putting
+   * accounts whose balances are forced outcomes back into the solvency book
+   * as though their money were real. That is the worse of the two failures.
+   *
+   * So this only ever adds, bringing accounts named in the environment up to
+   * date with what the console would have done. Taking a flag off is done
+   * where putting it on is done.
    */
   async syncFlags(): Promise<void> {
     const names = this.armed ? [...this.accounts.keys()] : [];
+    if (names.length === 0) return;
 
     const { data, error } = await db
       .from('users')
@@ -135,7 +143,7 @@ class TestRig {
     const wanted = new Set(names);
     const changes = rows
       .map((r) => ({ row: r, should: wanted.has(r.username.toLowerCase()) }))
-      .filter(({ row, should }) => row.is_test !== should);
+      .filter(({ row, should }) => should && !row.is_test);
 
     for (const { row, should } of changes) {
       const { error: writeError } = await db
@@ -276,7 +284,17 @@ class TestRig {
       // stays out of the RTP ledger entirely — steering it by a 40% RTP was
       // putting demo traders on a 20% win rate.
       const key = demo ? 'demo:' + name : name;
-      const accountTarget = demo ? env.testRig.demoWinRate : this.accounts.get(name);
+
+      // The rate set on the account itself wins. TEST_RIG_ACCOUNTS is still
+      // read, so a deployment that configures the rig entirely from the
+      // environment keeps working, but it is the fallback now: a value in
+      // the console can be changed while the platform is running, and the
+      // environment variable cannot.
+      const onAccount =
+        row.winRate !== null && Number.isFinite(row.winRate) ? row.winRate : undefined;
+      const accountTarget = demo
+        ? env.testRig.demoWinRate
+        : (onAccount ?? this.accounts.get(name));
 
       const chance = accountTarget === undefined
         ? this.chanceForRtp(row)
@@ -336,7 +354,7 @@ class TestRig {
   private async load(tradeId: string): Promise<Settling | null> {
     const { data, error } = await db
       .from('trades')
-      .select('user_id, stake, max_profit, trade_type, account_mode, users!inner(username, is_test)')
+      .select('user_id, stake, max_profit, trade_type, account_mode, users!inner(username, is_test, test_win_rate)')
       .eq('id', tradeId)
       .maybeSingle();
 
@@ -352,8 +370,12 @@ class TestRig {
       trade_type: string;
       account_mode: string;
       users:
-        | { username: string; is_test: boolean | null }
-        | Array<{ username: string; is_test: boolean | null }>;
+        | { username: string; is_test: boolean | null; test_win_rate: string | number | null }
+        | Array<{
+            username: string;
+            is_test: boolean | null;
+            test_win_rate: string | number | null;
+          }>;
     };
     const user = Array.isArray(row.users) ? row.users[0] : row.users;
 
@@ -365,6 +387,10 @@ class TestRig {
       tradeType: row.trade_type,
       accountMode: row.account_mode,
       isTest: Boolean(user?.is_test),
+      winRate:
+        user?.test_win_rate === null || user?.test_win_rate === undefined
+          ? null
+          : Number(user.test_win_rate),
     };
   }
 }

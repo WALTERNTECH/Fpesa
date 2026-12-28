@@ -974,6 +974,10 @@ adminRouter.get('/users', async (req, res) => {
       isAdmin: Boolean(u.is_admin),
       isActive: Boolean(u.is_active),
       isTest: Boolean(u.is_test),
+      testWinRate:
+        u.test_win_rate === null || u.test_win_rate === undefined
+          ? null
+          : Number(u.test_win_rate),
       createdAt: u.created_at,
       lastSeenAt: u.last_seen_at,
     })),
@@ -1021,6 +1025,10 @@ adminRouter.get('/users/:id', async (req, res) => {
       isAdmin: Boolean(u.is_admin),
       isActive: Boolean(u.is_active),
       isTest: Boolean(u.is_test),
+      testWinRate:
+        u.test_win_rate === null || u.test_win_rate === undefined
+          ? null
+          : Number(u.test_win_rate),
       createdAt: u.created_at,
       lastSeenAt: u.last_seen_at,
     },
@@ -1250,13 +1258,30 @@ adminRouter.post('/users/test', async (req, res) => {
  * that way unless somebody deliberately says otherwise.
  */
 adminRouter.post('/users/:id/test-flag', async (req, res) => {
-  const body = req.body as { on?: unknown; reason?: unknown };
+  const body = req.body as { on?: unknown; reason?: unknown; winRate?: unknown };
   const on = body.on === true || body.on === 'true';
   const reason = String(body.reason ?? '').trim();
 
   if (reason.length < 3) {
     res.status(400).json({ error: 'REASON_REQUIRED', message: 'Give a reason.' });
     return;
+  }
+
+  // Blank, or the flag coming off, means no per-account target: the rig
+  // steers the account by its overall return-to-player figure instead.
+  // Keeping a rate on an unflagged account would be a setting that looks
+  // live and does nothing, because the rig does not reach it.
+  let winRate: number | null = null;
+  if (on && body.winRate !== undefined && String(body.winRate).trim() !== '') {
+    const parsed = Number(body.winRate);
+    if (!Number.isFinite(parsed) || parsed < 0 || parsed > 1) {
+      res.status(400).json({
+        error: 'RATE_RANGE',
+        message: 'The win rate is a share between 0 and 1, so 0.85 for 85%.',
+      });
+      return;
+    }
+    winRate = Math.round(parsed * 1000) / 1000;
   }
 
   const { data: before } = await db
@@ -1266,7 +1291,10 @@ adminRouter.post('/users/:id/test-flag', async (req, res) => {
     return;
   }
 
-  const { error } = await db.from('users').update({ is_test: on }).eq('id', req.params.id);
+  const { error } = await db
+    .from('users')
+    .update({ is_test: on, test_win_rate: winRate })
+    .eq('id', req.params.id);
   if (error) {
     console.error('[admin] test flag failed:', error.message);
     res.status(500).json({ error: 'FLAG_FAILED', message: 'Could not change the flag.' });
@@ -1276,10 +1304,12 @@ adminRouter.post('/users/:id/test-flag', async (req, res) => {
   const who = (before as { username: string }).username;
   console.log(
     '[admin] ' + req.user!.username + ' ' + (on ? 'flagged' : 'unflagged') +
-    ' ' + who + ' as a test account: ' + reason
+    ' ' + who + ' as a test account' +
+    (winRate === null ? '' : ' at a ' + Math.round(winRate * 100) + '% win rate') +
+    ': ' + reason
   );
 
-  res.json({ ok: true, username: who, isTest: on });
+  res.json({ ok: true, username: who, isTest: on, testWinRate: winRate });
 });
 
 adminRouter.post('/users/:id/statement', async (req, res) => {

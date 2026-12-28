@@ -15,6 +15,13 @@ export type User = {
 
 export type AccountMode = 'demo' | 'real';
 export type Direction = 'BUY' | 'SELL';
+
+/**
+ * Which ticket is being placed. A direction is not enough to say: Even and
+ * Odd both submit BUY, as do Over and Under, so the pick is what tells one
+ * button of a pair from the other.
+ */
+export type TradeBusy = Direction | 'OVER' | 'UNDER' | 'EVEN' | 'ODD';
 export type TradeStatus = 'OPEN' | 'WON' | 'LOST' | 'TIE' | 'VOID';
 
 /**

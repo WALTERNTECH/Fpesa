@@ -169,7 +169,11 @@ export function TradeTicket(): JSX.Element {
             >
               <span className="n">{isEvenOdd ? 'Even' : 'Over ' + digit}</span>
               <span className="p tnum">
-                {tradeBusy ? 'Placing…' : left ? left.winChancePct.toFixed(0) + '%' : '—'}
+                {tradeBusy === (isEvenOdd ? 'EVEN' : 'OVER')
+                  ? 'Placing…'
+                  : left
+                    ? left.winChancePct.toFixed(0) + '%'
+                    : '—'}
               </span>
             </button>
           </div>
@@ -183,7 +187,11 @@ export function TradeTicket(): JSX.Element {
             >
               <span className="n">{isEvenOdd ? 'Odd' : 'Under ' + digit}</span>
               <span className="p tnum">
-                {tradeBusy ? 'Placing…' : right ? right.winChancePct.toFixed(0) + '%' : '—'}
+                {tradeBusy === (isEvenOdd ? 'ODD' : 'UNDER')
+                  ? 'Placing…'
+                  : right
+                    ? right.winChancePct.toFixed(0) + '%'
+                    : '—'}
               </span>
             </button>
           </div>

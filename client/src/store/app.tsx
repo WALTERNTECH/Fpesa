@@ -29,6 +29,7 @@ import type {
   DigitTicket,
   DigitMarket,
   ScanReport,
+  TradeBusy,
 } from '../lib/types';
 
 export type Toast = {
@@ -110,7 +111,15 @@ type AppValue = {
   scanBusy: boolean;
   runScan: () => Promise<void>;
   scanError: string | null;
-  tradeBusy: Direction | null;
+  /**
+   * The ticket currently being placed, or null.
+   *
+   * Not the direction: Even and Odd are both BUY, and so are Over and Under,
+   * so a direction marked every button on the pair as busy at once. A trader
+   * who picked Even saw Even AND Odd both say "Placing…" and reasonably read
+   * it as both having been placed.
+   */
+  tradeBusy: TradeBusy | null;
   tradeError: string | null;
   setTradeError: (message: string | null) => void;
   stakeIssue: string | null;
@@ -283,7 +292,7 @@ export function AppProvider({ children }: { children: ReactNode }): JSX.Element 
   const [scan, setScan] = useState<ScanReport | null>(null);
   const [scanBusy, setScanBusy] = useState(false);
   const [scanError, setScanError] = useState<string | null>(null);
-  const [tradeBusy, setTradeBusy] = useState<Direction | null>(null);
+  const [tradeBusy, setTradeBusy] = useState<TradeBusy | null>(null);
   const [tradeError, setTradeError] = useState<string | null>(null);
   const [desk, setDesk] = useState<DeskState>(DEFAULT_CONFIG.desk);
   const [run, setRun] = useState<Run | null>(null);
@@ -911,7 +920,8 @@ export function AppProvider({ children }: { children: ReactNode }): JSX.Element 
       const amount = toKes(Number(stake));
       if (!Number.isFinite(amount) || tradeBusy) return;
 
-      setTradeBusy(direction);
+      // The pick identifies the button; the direction only identifies the pair.
+      setTradeBusy(pick ?? direction);
       setTradeError(null);
       try {
         const res = await api.post<{ trade: Trade; balance: number }>('/trades', {

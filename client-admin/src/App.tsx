@@ -962,6 +962,7 @@ type Account = {
   id: string; username: string; phone: string;
   demoBalance: number; realBalance: number;
   isAdmin: boolean; isActive: boolean; isTest: boolean; createdAt: string; lastSeenAt: string;
+  testWinRate: number | null;
 };
 
 type Statement = {
@@ -1011,6 +1012,9 @@ function TestFlagEditor({ user, onDone }: {
   onDone: (notice: string) => Promise<void>;
 }): JSX.Element {
   const [reason, setReason] = useState('');
+  const [rate, setRate] = useState(
+    user.testWinRate === null ? '' : String(user.testWinRate)
+  );
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -1020,7 +1024,7 @@ function TestFlagEditor({ user, onDone }: {
       const next = !user.isTest;
       await call<{ ok: boolean }>(
         '/admin/users/' + user.id + '/test-flag',
-        { on: next, reason: reason.trim() }
+        { on: next, reason: reason.trim(), winRate: next ? rate.trim() : '' }
       );
       setReason('');
       await onDone(
@@ -1028,6 +1032,28 @@ function TestFlagEditor({ user, onDone }: {
       );
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not change the flag.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  // Saving a rate on an account that is already flagged, without flipping it.
+  const saveRate = async (): Promise<void> => {
+    setBusy(true); setError(null);
+    try {
+      await call<{ ok: boolean }>(
+        '/admin/users/' + user.id + '/test-flag',
+        { on: true, reason: reason.trim(), winRate: rate.trim() }
+      );
+      setReason('');
+      await onDone(
+        rate.trim() === ''
+          ? user.username + ' now follows the rig\u2019s overall RTP target.'
+          : user.username + ' is now steered to a ' +
+            Math.round(Number(rate) * 100) + '% win rate.'
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not save the win rate.');
     } finally {
       setBusy(false);
     }
@@ -1043,6 +1069,16 @@ function TestFlagEditor({ user, onDone }: {
         <Stat k="In the solvency book" v={user.isTest ? 'no' : 'yes'} />
         <Stat k="Test rig may force it" v={user.isTest ? 'yes' : 'no'} />
         <Stat k="Can withdraw" v={user.isTest ? 'what it paid in' : 'its balance'} />
+        <Stat
+          k="Steered to"
+          v={
+            !user.isTest
+              ? 'nothing \u2014 not flagged'
+              : user.testWinRate === null
+                ? 'the rig\u2019s RTP target'
+                : Math.round(user.testWinRate * 100) + '% of trades won'
+          }
+        />
       </div>
 
       <div className="adjust">
@@ -1056,13 +1092,40 @@ function TestFlagEditor({ user, onDone }: {
             />
           </label>
         </div>
-        <button
-          className="btn"
-          disabled={busy || reason.trim().length < 3}
-          onClick={() => void flip()}
-        >
-          {busy ? 'Saving…' : user.isTest ? 'Unflag as a test account' : 'Flag as a test account'}
-        </button>
+        <div className="row">
+          <label>
+            Win rate while the rig is on
+            <input
+              value={rate}
+              onChange={(e) => { setRate(e.target.value); setError(null); }}
+              placeholder="blank = use the rig’s RTP target"
+              inputMode="decimal"
+            />
+          </label>
+        </div>
+        <p className="hint">
+          A share, so 0.85 means this account wins 85% of its trades. It applies
+          only while the account is flagged and the rig is on.
+        </p>
+
+        <div className="row">
+          <button
+            className="btn"
+            disabled={busy || reason.trim().length < 3}
+            onClick={() => void flip()}
+          >
+            {busy ? 'Saving…' : user.isTest ? 'Unflag as a test account' : 'Flag as a test account'}
+          </button>
+          {user.isTest && (
+            <button
+              className="btn"
+              disabled={busy || reason.trim().length < 3}
+              onClick={() => void saveRate()}
+            >
+              {busy ? 'Saving…' : 'Save win rate'}
+            </button>
+          )}
+        </div>
       </div>
     </section>
   );

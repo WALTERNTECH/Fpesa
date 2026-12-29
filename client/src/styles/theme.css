@@ -4451,21 +4451,3 @@ body { background: var(--white); }
 
 .topbar .tb-cash { margin-right: -2px; }
 
-/* How long the M-Pesa wait has been running.
- *
- * A spinner on its own looks the same at three seconds and at three minutes,
- * which is why a deposit that was simply slow read as one that had hung. */
-.stk-elapsed {
-  margin: 14px 0 0;
-  font-size: 12.5px;
-  font-weight: 650;
-  color: var(--muted);
-}
-
-.stk-patience {
-  margin: 8px auto 0;
-  max-width: 34ch;
-  font-size: 12px;
-  line-height: 1.45;
-  color: var(--subtle);
-}

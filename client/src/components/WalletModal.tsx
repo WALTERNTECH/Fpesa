@@ -38,8 +38,6 @@ export function WalletModal({ kind }: { kind: Kind }): JSX.Element {
   const [stage, setStage] = useState<Stage>('form');
   const [error, setError] = useState<string | null>(null);
   const [txn, setTxn] = useState<Transaction | null>(null);
-  /** Seconds spent on the waiting screen, so it can say so. */
-  const [waited, setWaited] = useState(0);
   const pollRef = useRef<number | null>(null);
   const deadlineRef = useRef(0);
 
@@ -90,19 +88,6 @@ export function WalletModal({ kind }: { kind: Kind }): JSX.Element {
   };
 
   useEffect(() => stopPolling, []);
-
-  // Counts only while the wait is on screen, and resets with it.
-  useEffect(() => {
-    if (stage !== 'waiting') {
-      setWaited(0);
-      return;
-    }
-    const started = Date.now();
-    const id = window.setInterval(() => {
-      setWaited(Math.floor((Date.now() - started) / 1000));
-    }, 1000);
-    return () => window.clearInterval(id);
-  }, [stage]);
 
   /**
    * Watch the transaction until the provider resolves it, or we stop waiting.
@@ -362,40 +347,8 @@ export function WalletModal({ kind }: { kind: Kind }): JSX.Element {
         <div className="stk-wait">
           <div className="stk-ring" />
           <div className="t">
-            {isDeposit ? 'Check your phone' : 'Sending your payout'}
+            {isDeposit ? 'Verifying deposit' : 'Verifying withdrawal'}
           </div>
-          <p className="d">
-            {isDeposit
-              ? 'Enter your M-Pesa PIN on the prompt to deposit ' + ksh(chargedKes) + '.'
-              : 'Transferring ' + ksh(receivedKes) + ' to ' + displayPhone(phone || user?.phone || '') + '.'}
-          </p>
-
-          {/*
-            A spinner alone says nothing about whether anything is happening.
-            M-Pesa routinely takes a couple of minutes to confirm — a real
-            deposit here settled at two minutes thirty-nine — and through all
-            of it the screen looked identical to one that had hung. So say how
-            long it has been, and say that the money is accounted for either
-            way, which is the actual worry behind watching a spinner after a
-            payment has left the phone.
-          */}
-          <p className="stk-elapsed tnum">
-            {waited < 1
-              ? 'Waiting for M-Pesa\u2026'
-              : 'Waiting for M-Pesa \u00b7 ' + waited + (waited === 1 ? ' second' : ' seconds')}
-          </p>
-          {waited >= 20 && (
-            <p className="stk-patience">
-              {isDeposit
-                ? 'This can take up to two minutes. Leave this open \u2014 if the money leaves your phone it is credited, even if confirmation is slow.'
-                : 'This can take up to two minutes. The amount has already left your balance and is on its way.'}
-            </p>
-          )}
-          {txn && (
-            <p className="form-note" style={{ marginTop: 16 }}>
-              Reference {txn.reference}
-            </p>
-          )}
         </div>
       )}
 
@@ -411,17 +364,16 @@ export function WalletModal({ kind }: { kind: Kind }): JSX.Element {
                 ? 'Still processing'
                 : (isDeposit ? 'Deposit not completed' : 'Withdrawal failed')}
           </div>
-          <p className="d" style={{ color: 'var(--muted)' }}>
-            {txn.status === 'SUCCESS'
-              ? ksh(receivedKes) +
-                (txn.mpesaReceipt ? ' · M-Pesa ref ' + txn.mpesaReceipt : '')
-              : txn.status === 'PENDING'
+          {txn.status !== 'SUCCESS' && (
+            <p className="d" style={{ color: 'var(--muted)' }}>
+              {txn.status === 'PENDING'
                 ? 'This is taking longer than usual. We will update your balance the moment M-Pesa confirms.'
                 : txn.message ??
                   (isDeposit
                     ? 'The request was cancelled or timed out. No money left your account.'
                     : 'The payout could not be sent. Your balance has been restored.')}
-          </p>
+            </p>
+          )}
           <button
             className="btn btn-primary btn-lg btn-block"
             style={{ marginTop: 20 }}

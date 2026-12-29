@@ -369,21 +369,6 @@ export async function startWithdrawal(user: {
         'You already have a withdrawal being processed. Wait for it to finish.'
       );
     }
-    if (code === 'TEST_ACCOUNT_LIMIT') {
-      // A flagged account's balance is mostly forced test outcomes, so what it
-      // may take out is what it actually paid in, net of what it has already
-      // been paid. The figure is quoted rather than just refused, because the
-      // point of testing this is seeing where the ceiling falls.
-      const cap = Number(/TEST_ACCOUNT_LIMIT:([0-9.]+)/.exec(error.message)?.[1] ?? 0);
-      throw new WalletError(
-        'TEST_ACCOUNT_LIMIT',
-        cap > 0
-          ? 'This account is flagged for testing, so it can withdraw what it has paid in: KSh ' +
-            cap.toLocaleString('en-KE', { minimumFractionDigits: 2 }) + '.'
-          : 'This account is flagged for testing, and its deposits have already been paid back out, ' +
-            'so there is nothing left for it to withdraw.'
-      );
-    }
     if (code === 'TURNOVER_NOT_MET') {
       // The function appends the shortfall to the code, so the trader is told
       // exactly how much trading is left rather than just being refused.

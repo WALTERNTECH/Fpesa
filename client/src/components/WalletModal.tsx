@@ -59,6 +59,23 @@ export function WalletModal({ kind }: { kind: Kind }): JSX.Element {
   const available = inUsd ? toUsd(availableKes) : availableKes;
 
   /**
+   * Whether the trader is asking for everything they have.
+   *
+   * Dollars on this screen are a display of a shilling balance, and the two
+   * do not divide evenly: KSh 130.00 is $0.99892, which the screen rounds to
+   * $1.00. Typing 1 was then "more than you have" measured against a figure
+   * the same screen called $1.00 — and no amount could ever clear the
+   * balance, because what was left over was smaller than the smallest cent
+   * that can be typed. The money was locked in by rounding.
+   *
+   * So the comparison is made at the precision shown, and an ask that covers
+   * the whole balance moves the balance itself, in shillings, instead of
+   * converting a rounded dollar figure back into one.
+   */
+  const cents = (n: number): number => Math.round(n * 100);
+  const wantsAll = !isDeposit && amount !== '' && cents(value) >= cents(available);
+
+  /**
    * Formats an amount the ledger holds in shillings, in whichever unit the
    * account is denominated in. Amounts M-Pesa actually moves stay in shillings
    * regardless, because that is the figure the trader sees on their phone.
@@ -73,7 +90,7 @@ export function WalletModal({ kind }: { kind: Kind }): JSX.Element {
         ? 'Minimum is $' + minimum + '.'
         : 'Minimum is ' + ksh(minimum, true) + '.';
     }
-    if (!isDeposit && value > available) {
+    if (!isDeposit && cents(value) > cents(available)) {
       return 'You only have ' +
         (inUsd ? usd(available) : ksh(available)) + ' available.';
     }
@@ -149,9 +166,20 @@ export function WalletModal({ kind }: { kind: Kind }): JSX.Element {
     setError(null);
     setStage('waiting');
     try {
+      // Clearing the account sends the shilling balance itself. Converting
+      // $1.00 back at the quoted rate asks for KSh 130.14 against a balance
+      // of KSh 130.00, which the server refuses — correctly, and for an
+      // amount the trader never asked for.
+      // The currency is always stated. The server reads an absent one as
+      // USD, so the old shilling path — which simply left it out — would
+      // have had a KSh amount charged as dollars the moment the operator
+      // switched the withdrawal currency to KES.
+      const body = wantsAll
+        ? { amount: availableKes, phone, currency: 'KES' }
+        : { amount: value, phone, currency: inUsd ? 'USD' : 'KES' };
       const res = await api.post<{ transaction: Transaction }>(
         isDeposit ? '/wallet/deposit' : '/wallet/withdraw',
-        { amount: value, phone, ...(inUsd ? { currency: 'USD' } : {}) }
+        body
       );
       setTxn(res.transaction);
       startPolling(res.transaction.id);
@@ -173,9 +201,11 @@ export function WalletModal({ kind }: { kind: Kind }): JSX.Element {
    */
   const chargedKes = txn
     ? txn.amount
-    : inUsd
-      ? Math.round(value * rate)
-      : value;
+    : wantsAll
+      ? availableKes
+      : inUsd
+        ? Math.round(value * rate)
+        : value;
   // On a withdrawal M-Pesa's charge comes out first, so the phone receives less
   const receivedKes = isDeposit
     ? chargedKes

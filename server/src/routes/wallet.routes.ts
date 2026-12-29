@@ -121,6 +121,16 @@ walletRouter.post('/withdraw', requireAuth, moveLimiter, async (req, res) => {
     const rate = await usdKes();
     amountKes = toKes(parsed.data.amount, rate);
     quoted = { usd: parsed.data.amount, rate, kes: amountKes };
+  } else if (parsed.data.amount < env.minWithdrawal) {
+    // The dollar branch has always had a floor and this one never did. It
+    // went unnoticed while nothing sent shillings; clearing an account does,
+    // so a balance under the minimum would otherwise have left through a
+    // door the same amount in dollars could not fit through.
+    res.status(400).json({
+      error: 'AMOUNT_TOO_LOW',
+      message: 'Minimum withdrawal is KSh ' + env.minWithdrawal + '.',
+    });
+    return;
   }
 
   try {
